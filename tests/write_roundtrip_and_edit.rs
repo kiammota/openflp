@@ -963,4 +963,22 @@ fn parses_and_edits_post_slot_98_mixer_slots_eid53_grouped_clips_and_playlist_vi
     assert!(!openflp::FlVersion::parse("12.5.1")
         .unwrap()
         .uses_legacy_mixer_slots());
+
+    // 5. Trial/unlicensed eid 200 empty + eid 37 != 1 emits Warning diagnostic and preserves lossless round-trip
+    let mut trial = Project::new_for_version(openflp::FlVersion::parse("25.2.3.5171").unwrap());
+    trial.info.license_key = Some(String::new());
+    let mut bytes = trial.to_bytes().unwrap();
+    // Append eid 37 = 0x0d and eid 200 = "" (UTF-16LE NUL) inside FLdt chunk
+    let extra = [37u8, 0x0d, 200u8, 2u8, 0u8, 0u8];
+    bytes.extend_from_slice(&extra);
+    let new_dt_len =
+        (u32::from_le_bytes(bytes[18..22].try_into().unwrap()) + extra.len() as u32).to_le_bytes();
+    bytes[18..22].copy_from_slice(&new_dt_len);
+    let parsed_trial = Project::from_bytes(&bytes).unwrap();
+    assert!(parsed_trial.diagnostics.iter().any(|d| {
+        d.severity == openflp::Severity::Warning
+            && d.event_id == Some(37)
+            && d.message.contains("XOR obfuscation")
+    }));
+    assert_eq!(parsed_trial.to_bytes().unwrap(), bytes);
 }
