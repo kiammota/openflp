@@ -65,8 +65,12 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `12` | `MainPitch` | `i8` | Confirmed |
 | `17` | `TimeSigNumerator` | `u8` (outside markers) | Confirmed |
 | `18` | `TimeSigDenominator` | `u8` (outside markers) | Confirmed |
+| `23` / `40` / `44` | `PanningLaw` / `FastDeclick` / `AutoCrossfades` | `u8` flags | Confirmed |
+| `30` / `31` / `35` | `PlayTruncated` / `PerformanceMode` / `BarDisplayMode` | `u8` bools | Confirmed |
 | `66` | `TempoLegacy` | `u16` integer BPM | Confirmed |
 | `67` | `CurrentPattern` | `u16` | Confirmed |
+| `80` | `MainPitchCents` | `i16` cents (`-1200..=1200`) | Confirmed |
+| `146` | `CurrentGroupIndex` | `u32` (`u32::MAX` = All) | Confirmed |
 | `148` | `TimeMarkerAction` | `(action << 24) \| (pos & 0x00FF_FFFF)` | Confirmed |
 | `156` | `TempoMillis` | `u32` millibeats/min (`130000` = `130.0 BPM`) | Confirmed |
 | `159` | `ProjectBuild` | `u32` build number | Confirmed |
@@ -82,26 +86,40 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `207` | `ProjectAuthor` | Text | Confirmed |
 | `231` | `ChannelGroupName` | Text | Confirmed |
 | `237` | `ProjectTimestamp` | 16B timestamp struct | Partially Interpreted |
+| `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view / `8B` `(mode, root)` | Confirmed |
 
 ### Channel Rack Events (`64` `NewChannel`)
 | ID | Name | Format / Notes | Confidence |
 | --- | --- | --- | --- |
 | `0` | `ChannelEnabled` | `u8` bool | Confirmed |
+| `15` / `32` | `ChannelZipped` / `ChannelLocked` | `u8` bool | Confirmed |
 | `21` | `ChannelType` | `0`=Sampler, `1`=TS404, `2`=Generator, `3`=Layer, `4`=AudioClip, `5`=AutomationClip | Confirmed |
+| `22` | `ChannelPan` / legacy target track | `< 24.2`: signed `i8` mixer track; modern: legacy pan | Confirmed |
 | `64` | `NewChannel` | `u16` channel index | Confirmed |
+| `89` / `97` | `ChannelTimeShift` / `ChannelShift` | `u16` time shift (`0..1024`) / swing share (`0..128`) | Confirmed |
+| `94` | `ChannelLayerChild` | `u16` child channel index for Layer channels | Confirmed |
 | `104` | `ChannelTargetMixerTrack` | `u16` insert index (`0`=Master) | Confirmed |
 | `128` | `ChannelColor` | `u32` `0x00BBGGRR` | Confirmed |
-| `143` / `155` | `ChannelIcon` / `ObjectIcon` | `u32` icon index | Confirmed |
+| `132` | `ChannelCutGroups` | `cut` low `u16`, `cut_by` high `u16` | Confirmed |
+| `135` / `142` | `ChannelRootNote` / `ChannelFineTuneCents` | `u32` root note (`0..127`), `i32` cents | Confirmed |
+| `143` / `155` | `ChannelSamplerFlags` / `ObjectIcon` | `u32` flags / icon index | Confirmed |
 | `196` | `SampleFileName` | Text path (may contain `%FLStudioFactoryData%` macros) | Confirmed |
 | `201` | `PluginName` | Text internal plugin name | Confirmed |
 | `203` | `ObjectName` | Channel name (FL 12+) | Confirmed |
+| `209` / `138` | `ChannelEcho` / `ChannelEchoMod` | `20B` `(feed, pan, pitch, count, time)` + `mod_y`/`mod_x` | Confirmed |
 | `213` | `PluginData` | Native or `Fruity Wrapper` state blob | Partially Interpreted |
+| `218` | `ChannelEnvelope` | Envelope/LFO ADSR + flags (`raw` preserved) | Confirmed |
 | `219` | `ChannelLevels` | `24B`: `i32` pan (`6400` center), `i32` volume (`0..12800`), `i32` pitch (cents) | Confirmed |
-| `209`/`215`/`218`/`221`/`228`/`229` | Channel sub-structs | Preserved raw | Partially Interpreted |
+| `221` | `ChannelPolyphony` | `max_voices`, `slide_time`, `flags` | Confirmed |
+| `228` | `ChannelTracking` | `16B` `(middle_value, pan, mod_x, mod_y)` (volume, key) | Confirmed |
+| `229` | `ChannelAdjust` | `20B` misc level offsets `(pan, vol, -, mod_x, mod_y)` | Confirmed |
+| `251` | `ChannelLoopPoints` | `8B` `(start_frame, end_frame)` | Confirmed |
+| `215` | `ChannelParams` | Extended channel struct preserved raw | Partially Interpreted |
 
 ### Pattern & Note Events (`65` `NewPattern`)
 - **`193` (`PatternName`)**: Text
 - **`150` (`PatternColor`)**: `u32` `0x00BBGGRR`
+- **`164` (`PatternLength`)**, **`160`/`161` (`PatternLoopChannel`/`Steps`)**, **`26`/`162` (`PatternLoopOff`/`Type`)**: Pattern length & per-channel loop configuration.
 - **`224` (`PatternNotes`)**: Packed array of **24-byte** records (confirmed across FL 10–26):
   - `0..4`: `u32 position` (ticks)
   - `4..6`: `u16 flags` (`0x0008` slide, `0x0010` portamento, `0x0020` muted)
@@ -119,6 +137,8 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
   - FL `24.2` – `25.2`: **80 bytes**
   - FL `26.1+`: **88 bytes**
   - Common prefix (`0..32`): `i32 position`, `u16 pattern_base (0x5000)`, `u16 raw_item_id` (`< base` = channel clip, `>= base` = pattern clip `id - base`), `u32 length`, `i32 raw_track_index` (`total_tracks - track`), `u16 group`, `u16 flags`, `u32 unknown`, `f32 start_offset`, `f32 end_offset`.
+  - Extended `60B+`: `32..36` `u32 unique_id`, `36..40` `f32 fade_in`, `40..44` `f32 fade_in_tension`, `44..48` `f32 fade_out`, `48..52` `f32 fade_out_tension`, `52..56` `f32 gain`, `56..60` `u32 fade_flags`.
+  - Extended `80B+`: `64..72` `f64 stretch_ratio` (`1.0` default), `76..80` `i32 crossfade_target` (`-1` unset).
 - **`238` (`PlaylistTrackInfo`)** struct size evolution (confirmed):
   - FL `10.9` – `11.5`: **47 bytes**
   - FL `12.3` – `12.5`: **49 bytes**
@@ -130,9 +150,12 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 ### Mixer Events
 - **`236` (`MixerInsertParams`)**: **5B** (FL 10–11.1) -> **8B** (FL 11.5–12.5) -> **12B** (FL 12.9–26.1).
 - **`235` (`MixerRouting`)**: **105B** fixed (FL 10–12.5) -> **127B** fixed (FL 12.9–24.1) -> **Variable trailing-zero-trimmed dynamic byte row** (FL 24.2+).
+- **`225` (`MixerParams`)**: Array of **12-byte** `(u32 head, u32 (place << 16) | param_id, i32 value)` records (`place` base is `0x2000` in `< 24.2` and `0x7000` in `>= 24.2`; `0x4000_0000` = project main volume; `0x1fc0` = volume, `0x1fc1` = pan, `0x1fc2` = stereo separation, `0x1fd0..0x1fe2` = 3-band EQ, `0x1f00`/`0x1f01` = slot enable/mix, `0x1f40..0x1fbe` legacy sends / `0x2000+target` modern sends).
+- **`147` / `154` / `165` / `166` / `95` / `103`**: Output, input, recording source, monitor mode, icon, and declared insert count.
 - **`98` (`MixerSlotIndex`)**: `0..=9` historically; up to `0..=24` dynamic slots in FL 2026.2 (per Image-Line 2026.2 release notes).
 
-### Automation (`234`, `225`, `226`)
+### Automation & Init Controls (`216`, `226`, `227`, `230`, `234`)
+- **`216` (`InitControlValues`)**: Array of **12-byte** `(u32 head, u32 target_id, i32 raw_value)` initial parameter entries.
+- **`227` (`AutomationLink`)** + **`230` (`LinkFormula`)**: `20`-byte link records (`flags_and_output` with `0x8000` marking internal controller vs automation clip, `source_id`, `target_id`, `smoothing`) plus optional mapping formula text.
 - **`234` (`AutomationData`)**: `37`-byte header + array of **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u32 curve_mode`). Confirmed across FL 11–26.
-- **`225` (`InitControlValues`)**: Array of **12-byte** `(u32 control_id, i32 raw_value, u32 target)` records.
-- **`226` (`RemoteControllerLink`)**: `20`-byte link records (`source_id`, `parameter_id`, `destination`).
+- **`226` (`RemoteControllerLink`)**: `20`-byte remote MIDI link records (`source_id`, `parameter_id`, `destination`).

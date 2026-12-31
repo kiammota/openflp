@@ -14,47 +14,69 @@ pub enum KnownEvent {
     // 0..63 (1-byte)
     /// `0` — Channel enabled/unmuted flag.
     ChannelEnabled = 0,
-    /// `9` — Loop/Song mode active flag.
+    /// `9` — Loop/Song mode active flag (`1` = song, `0` = pattern).
     LoopActive = 9,
     /// `10` — Show project info dialog on open.
     ShowInfo = 10,
-    /// `11` — Global channel rack shuffle amount.
+    /// `11` — Global channel rack shuffle amount (`0..=128`).
     Shuffle = 11,
-    /// `12` — Main pitch offset.
+    /// `12` — Main pitch offset (legacy byte).
     MainPitch = 12,
-    /// `17` — Time signature numerator.
+    /// `15` — Channel zipped flag in Channel Rack.
+    ChannelZipped = 15,
+    /// `17` — Time signature numerator (beats per bar).
     TimeSigNumerator = 17,
-    /// `18` — Time signature denominator.
+    /// `18` — Time signature steps per beat (time division) or denominator.
     TimeSigDenominator = 18,
-    /// `20` — Channel mix/output flag.
+    /// `20` — Sampler ping-pong loop flag.
     ChannelMixFlag = 20,
-    /// `21` — Channel kind (`0` sampler, `2` generator, `3` layer, `4` audio clip, `5` automation).
+    /// `21` — Channel kind (`0` sampler, `1` TS404, `2` generator, `3` layer, `4` audio clip, `5` automation).
     ChannelType = 21,
     /// `22` — Channel pan (legacy 1-byte).
     ChannelPan = 22,
-    /// `23` — Channel FX enable flag.
+    /// `23` — Panning law (`0` circular, `2` triangular).
     ChannelFxFlag = 23,
+    /// `26` — Pattern loop mode off/on flag.
+    PatternLoopOff = 26,
     /// `28` — Registered/license flag.
     RegisteredFlag = 28,
-    /// `32` — Channel volume (legacy 1-byte).
-    ChannelVolByte = 32,
-    /// `35` — Play truncated notes in clips.
-    PlayTruncatedNotes = 35,
-    /// `36` — Active playlist arrangement index.
+    /// `30` — Play truncated notes in clips.
+    PlayTruncatedNotesAlt = 30,
+    /// `31` — Performance mode active flag.
+    PerformanceMode = 31,
+    /// `32` — Channel locked flag (modern FL) or legacy byte volume.
+    ChannelLockedOrVolByte = 32,
+    /// `33` — Time marker time signature numerator.
+    TimeMarkerNumerator = 33,
+    /// `34` — Time marker time signature denominator / steps per beat.
+    TimeMarkerDenominator = 34,
+    /// `35` — Bar display mode (`1` = time signature, `0` = time division).
+    BarDisplayMode = 35,
+    /// `36` — Active playlist arrangement index (legacy/alternate).
     CurrentArrangement = 36,
-    /// `41` — Use loop points in sampler/audio clip.
+    /// `40` — Fast declick for cut groups.
+    FastDeclick = 40,
+    /// `41` — Channel custom color / use loop points flag.
     ChannelClipUseLoopPoints = 41,
-    /// `42` — Mixer insert flags byte.
+    /// `42` — Mixer insert color/flags byte.
     MixerInsertFlags = 42,
-    /// `43` — Playlist track lock/grouping byte.
+    /// `43` — Playlist track color/lock byte.
     PlaylistTrackLocked = 43,
-    /// `48` — Channel delay/echo flags.
+    /// `44` — Automatic crossfades enabled flag.
+    AutoCrossfades = 44,
+    /// `45` — Key marker default/scale flag.
+    MarkerFlag = 45,
+    /// `46` — Key marker root note.
+    MarkerRoot = 46,
+    /// `47` — End-of-file marker byte.
+    FileEnd = 47,
+    /// `48` — Truncate swing notes flag.
     ChannelFxDelayFlag = 48,
     /// `49` — Mixer insert route-to-master flag.
     MixerInsertRouteToMaster = 49,
     /// `50` — Channel filter resonance (legacy byte).
     ChannelResonance = 50,
-    /// `51` — Channel filter cutoff (legacy byte).
+    /// `51` — Channel filter cutoff (legacy byte) / end of channel block.
     ChannelCutoff = 51,
 
     // 64..127 (2-byte)
@@ -66,80 +88,106 @@ pub enum KnownEvent {
     TempoLegacy = 66,
     /// `67` — Currently selected pattern index.
     CurrentPattern = 67,
-    /// `69` — Channel pan (word).
+    /// `69` — Sampler precomputed feedback (word).
     ChannelPanWord = 69,
-    /// `70` — Channel pitch (word).
+    /// `70` — Sampler precomputed flags (word).
     ChannelPitchWord = 70,
-    /// `71` — Channel volume (word).
+    /// `71` — Sampler precomputed cutoff (word).
     ChannelVolumeWord = 71,
     /// `72` — Channel FX/send slot.
     ChannelFxSlot = 72,
-    /// `74` — Channel echo/delay pitch.
+    /// `74` — Sampler precomputed boost.
     ChannelDelayPitch = 74,
-    /// `75` — Channel echo/delay feedback.
+    /// `75` — Sampler fade out.
     ChannelDelayFeedback = 75,
-    /// `76` — Channel echo/delay modulation.
+    /// `76` — Sampler fade in.
     ChannelDelayMod = 76,
-    /// `80` — Master project volume/pitch word.
-    MasterVolume = 80,
-    /// `83` — Channel echo/delay pan.
+    /// `80` — Main project pitch in cents (`i16`, `-1200..=1200`).
+    MainPitchCents = 80,
+    /// `83` — Sampler precomputed resonance.
     ChannelDelayPan = 83,
-    /// `85` — Channel filter cutoff (word).
+    /// `85` — Sampler stereo delay.
     ChannelCutoffWord = 85,
-    /// `86` — Channel filter resonance (word).
+    /// `86` — Sampler pogo.
     ChannelResonanceWord = 86,
-    /// `89` — Channel preamp gain.
-    ChannelPreamp = 89,
-    /// `97` — Channel time shift.
+    /// `89` — Channel time shift (`0..=1024`).
+    ChannelTimeShift = 89,
+    /// `94` — Layer child channel index.
+    ChannelLayerChild = 94,
+    /// `95` — Mixer insert icon index.
+    MixerInsertIcon = 95,
+    /// `97` — Channel swing mix share (`0..=128`).
     ChannelShift = 97,
     /// `98` — Mixer effect slot index (`0..=9` or `0..=24`).
     MixerSlotIndex = 98,
     /// `99` — Begins a new playlist arrangement with its 16-bit index.
     NewArrangement = 99,
-    /// `100` — Currently selected mixer insert.
-    MixerCurrentInsert = 100,
+    /// `100` — Currently selected arrangement (modern) or mixer insert (legacy).
+    CurrentArrangementOrMixer = 100,
+    /// `101` — Key marker scale bitmask.
+    MarkerScale = 101,
+    /// `103` — Number of stored mixer inserts (`FL 24.2+` dynamic mixer).
+    MixerInsertCount = 103,
     /// `104` — Target mixer track index for the current channel.
     ChannelTargetMixerTrack = 104,
 
     // 128..191 (4-byte, except 172 which is 3-byte in FL 25.2+)
     /// `128` — Channel or slot RGB color (`0x00BBGGRR`).
     ChannelColor = 128,
-    /// `131` — Channel delay time.
+    /// `131` — Sampler ring modulation.
     ChannelDelayTime = 131,
-    /// `132` — Channel swing mix / routing flags.
-    ChannelSwingMix = 132,
+    /// `132` — Channel cut groups (`cut` low word, `cut_by` high word).
+    ChannelCutGroups = 132,
     /// `133` — Window layout / UI identifier.
     WindowLayoutId = 133,
-    /// `138` — Channel layer / playback flags.
-    ChannelLayerFlags = 138,
-    /// `139` — Channel sample range / key split.
+    /// `135` — Channel root note (`0..=127`, `60` = C5).
+    ChannelRootNote = 135,
+    /// `138` — Channel echo delay mod X/Y (`u16` low/high words).
+    ChannelEchoMod = 138,
+    /// `139` — Sampler precomputed reverb.
     ChannelSampleRange = 139,
-    /// `143` — Channel icon index.
-    ChannelIcon = 143,
-    /// `144` — Channel fine tune.
-    ChannelFineTune = 144,
-    /// `145` — Channel pitch bend range.
-    ChannelPitchRange = 145,
-    /// `146` — Current arrangement/insert ID.
-    CurrentInsertId = 146,
-    /// `147` — Mixer insert external audio input index.
-    MixerInsertInput = 147,
-    /// `148` — Time marker action code.
+    /// `142` — Channel fine tune in cents (`i32`).
+    ChannelFineTuneCents = 142,
+    /// `143` — Channel sampler flags.
+    ChannelSamplerFlags = 143,
+    /// `144` — Channel layer flags.
+    ChannelLayerFlags = 144,
+    /// `145` — Channel filter group index (modern FL) / pitch range (legacy).
+    ChannelGroupIndex = 145,
+    /// `146` — Active Channel Rack filter group index (`u32::MAX` = All).
+    CurrentGroupIndex = 146,
+    /// `147` — Mixer insert external audio output index (`-1` = none).
+    MixerInsertOutput = 147,
+    /// `148` — Time marker position and action (`(action << 24) | (pos & 0x00FF_FFFF)`).
     TimeMarkerAction = 148,
     /// `149` — Mixer insert RGB color (`0x00BBGGRR`).
     MixerInsertColor = 149,
     /// `150` — Pattern RGB color (`0x00BBGGRR`).
     PatternColor = 150,
-    /// `154` — Mixer insert external audio output index.
-    MixerInsertOutput = 154,
+    /// `154` — Mixer insert external audio input index (`-1` = none).
+    MixerInsertInput = 154,
     /// `155` — Object icon index.
     ObjectIcon = 155,
     /// `156` — Project tempo in millibeats per minute (`130000` = `130.000 BPM`).
     TempoMillis = 156,
     /// `159` — FL Studio numeric build number (e.g., `5654`).
     ProjectBuild = 159,
-    /// `167` — Project timestamp/header dword.
-    ProjectTimeOffset = 167,
+    /// `160` — Pattern per-channel loop target channel index.
+    PatternLoopChannel = 160,
+    /// `161` — Pattern per-channel loop step count.
+    PatternLoopSteps = 161,
+    /// `162` — Pattern loop type.
+    PatternLoopType = 162,
+    /// `164` — Pattern length in ticks (`0` = auto).
+    PatternLength = 164,
+    /// `165` — Mixer insert record source.
+    MixerInsertRecSource = 165,
+    /// `166` — Mixer insert monitor mode.
+    MixerInsertMonitor = 166,
+    /// `167` — Project data folder mode choice.
+    ProjectDataFolderMode = 167,
+    /// `168` — Key marker scale list index (`-1` Default, `-2` Black notes).
+    MarkerScaleIndex = 168,
     /// `169` — Project header metadata dword.
     ProjectHeaderFlag = 169,
     /// `172` (`0xAC`) — Extended 3-byte event in FL Studio 25.2+ (4-byte legacy range).
@@ -178,36 +226,38 @@ pub enum KnownEvent {
     ProjectGenre = 206,
     /// `207` — Project author.
     ProjectAuthor = 207,
-    /// `209` — Channel polyphony/arpeggiator settings.
-    ChannelPolyphony = 209,
+    /// `209` — Channel echo delay struct (`feed, pan, pitch, count, time`).
+    ChannelEcho = 209,
     /// `212` — Window/editor position struct.
     WindowPositions = 212,
     /// `213` — Opaque plugin state / Fruity Wrapper chunk.
     PluginData = 213,
-    /// `215` — Channel extended parameters struct.
+    /// `215` — Channel extended sample/arp/key-zone parameters struct.
     ChannelParams = 215,
-    /// `216` — Time marker binary position/flags struct.
-    TimeMarkerData = 216,
+    /// `216` — Initialized control values block (`12` bytes per record).
+    InitControlValues = 216,
     /// `218` — Channel envelope / LFO struct.
     ChannelEnvelope = 218,
-    /// `219` — Channel levels/modulation struct.
+    /// `219` — Channel levels struct (`pan, volume, pitch_cents, ...`).
     ChannelLevels = 219,
-    /// `221` — Channel filter settings struct.
-    ChannelFilter = 221,
-    /// `223` — Pattern controller/automation event stream.
+    /// `221` — Channel polyphony / voice settings struct.
+    ChannelPolyphony = 221,
+    /// `223` — Pattern controller/automation event stream (`12` bytes per record).
     PatternControllers = 223,
     /// `224` — Pattern piano-roll notes array (`24` bytes per note).
     PatternNotes = 224,
-    /// `225` — Initialized control values block.
-    InitControlValues = 225,
-    /// `226` — Remote controller / parameter link record.
+    /// `225` — Mixer parameter records block (`12` bytes per record: volume, pan, stereo sep, EQ, slots, sends).
+    MixerParams = 225,
+    /// `226` — Remote MIDI controller link record.
     RemoteControllerLink = 226,
-    /// `227` — Time marker or controller auxiliary block.
-    Event227 = 227,
-    /// `228` — Channel extra properties block.
-    ChannelExtraData = 228,
-    /// `229` — Channel key/velocity tracking block.
-    ChannelTracking = 229,
+    /// `227` — Automation clip link / internal controller link (`20` bytes).
+    AutomationLink = 227,
+    /// `228` — Channel key/volume tracking struct (`16` bytes, emitted twice).
+    ChannelTracking = 228,
+    /// `229` — Channel misc level adjustments struct (`20` bytes).
+    ChannelAdjust = 229,
+    /// `230` — Link mapping formula text (follows `227`).
+    LinkFormula = 230,
     /// `231` — Channel Rack filter group name.
     ChannelGroupName = 231,
     /// `233` — Playlist clip placement records (`32`/`60`/`80`/`88` bytes per item).
@@ -218,7 +268,7 @@ pub enum KnownEvent {
     MixerRouting = 235,
     /// `236` — Mixer insert parameters struct (`5`/`8`/`12` bytes).
     MixerInsertParams = 236,
-    /// `237` — Project creation/edit timestamp block.
+    /// `237` — Project creation/edit timestamp block (`16` bytes).
     ProjectTimestamp = 237,
     /// `238` — Playlist track metadata struct (`47`/`49`/`61`/`62`/`66`/`70` bytes).
     PlaylistTrackInfo = 238,
@@ -226,10 +276,12 @@ pub enum KnownEvent {
     PlaylistTrackLegacyName = 239,
     /// `241` — Arrangement display name.
     ArrangementName = 241,
-    /// `242` — Arrangement summary/scroll metadata block.
-    ArrangementSummary = 242,
-    /// `243` — Time marker / arrangement footer block.
-    TimeMarkerFooter = 243,
+    /// `242` — Playlist view (scroll, zoom, track height) block (`28` bytes).
+    PlaylistView = 242,
+    /// `243` — Piano roll scale highlighting (`mode, root`, `8` bytes).
+    ScaleHighlight = 243,
+    /// `251` — Sample loop start and end points in frames (`8` bytes).
+    ChannelLoopPoints = 251,
 }
 
 impl KnownEvent {
@@ -241,19 +293,30 @@ impl KnownEvent {
             10 => Some(Self::ShowInfo),
             11 => Some(Self::Shuffle),
             12 => Some(Self::MainPitch),
+            15 => Some(Self::ChannelZipped),
             17 => Some(Self::TimeSigNumerator),
             18 => Some(Self::TimeSigDenominator),
             20 => Some(Self::ChannelMixFlag),
             21 => Some(Self::ChannelType),
             22 => Some(Self::ChannelPan),
             23 => Some(Self::ChannelFxFlag),
+            26 => Some(Self::PatternLoopOff),
             28 => Some(Self::RegisteredFlag),
-            32 => Some(Self::ChannelVolByte),
-            35 => Some(Self::PlayTruncatedNotes),
+            30 => Some(Self::PlayTruncatedNotesAlt),
+            31 => Some(Self::PerformanceMode),
+            32 => Some(Self::ChannelLockedOrVolByte),
+            33 => Some(Self::TimeMarkerNumerator),
+            34 => Some(Self::TimeMarkerDenominator),
+            35 => Some(Self::BarDisplayMode),
             36 => Some(Self::CurrentArrangement),
+            40 => Some(Self::FastDeclick),
             41 => Some(Self::ChannelClipUseLoopPoints),
             42 => Some(Self::MixerInsertFlags),
             43 => Some(Self::PlaylistTrackLocked),
+            44 => Some(Self::AutoCrossfades),
+            45 => Some(Self::MarkerFlag),
+            46 => Some(Self::MarkerRoot),
+            47 => Some(Self::FileEnd),
             48 => Some(Self::ChannelFxDelayFlag),
             49 => Some(Self::MixerInsertRouteToMaster),
             50 => Some(Self::ChannelResonance),
@@ -269,35 +332,48 @@ impl KnownEvent {
             74 => Some(Self::ChannelDelayPitch),
             75 => Some(Self::ChannelDelayFeedback),
             76 => Some(Self::ChannelDelayMod),
-            80 => Some(Self::MasterVolume),
+            80 => Some(Self::MainPitchCents),
             83 => Some(Self::ChannelDelayPan),
             85 => Some(Self::ChannelCutoffWord),
             86 => Some(Self::ChannelResonanceWord),
-            89 => Some(Self::ChannelPreamp),
+            89 => Some(Self::ChannelTimeShift),
+            94 => Some(Self::ChannelLayerChild),
+            95 => Some(Self::MixerInsertIcon),
             97 => Some(Self::ChannelShift),
             98 => Some(Self::MixerSlotIndex),
             99 => Some(Self::NewArrangement),
-            100 => Some(Self::MixerCurrentInsert),
+            100 => Some(Self::CurrentArrangementOrMixer),
+            101 => Some(Self::MarkerScale),
+            103 => Some(Self::MixerInsertCount),
             104 => Some(Self::ChannelTargetMixerTrack),
             128 => Some(Self::ChannelColor),
             131 => Some(Self::ChannelDelayTime),
-            132 => Some(Self::ChannelSwingMix),
+            132 => Some(Self::ChannelCutGroups),
             133 => Some(Self::WindowLayoutId),
-            138 => Some(Self::ChannelLayerFlags),
+            135 => Some(Self::ChannelRootNote),
+            138 => Some(Self::ChannelEchoMod),
             139 => Some(Self::ChannelSampleRange),
-            143 => Some(Self::ChannelIcon),
-            144 => Some(Self::ChannelFineTune),
-            145 => Some(Self::ChannelPitchRange),
-            146 => Some(Self::CurrentInsertId),
-            147 => Some(Self::MixerInsertInput),
+            142 => Some(Self::ChannelFineTuneCents),
+            143 => Some(Self::ChannelSamplerFlags),
+            144 => Some(Self::ChannelLayerFlags),
+            145 => Some(Self::ChannelGroupIndex),
+            146 => Some(Self::CurrentGroupIndex),
+            147 => Some(Self::MixerInsertOutput),
             148 => Some(Self::TimeMarkerAction),
             149 => Some(Self::MixerInsertColor),
             150 => Some(Self::PatternColor),
-            154 => Some(Self::MixerInsertOutput),
+            154 => Some(Self::MixerInsertInput),
             155 => Some(Self::ObjectIcon),
             156 => Some(Self::TempoMillis),
             159 => Some(Self::ProjectBuild),
-            167 => Some(Self::ProjectTimeOffset),
+            160 => Some(Self::PatternLoopChannel),
+            161 => Some(Self::PatternLoopSteps),
+            162 => Some(Self::PatternLoopType),
+            164 => Some(Self::PatternLength),
+            165 => Some(Self::MixerInsertRecSource),
+            166 => Some(Self::MixerInsertMonitor),
+            167 => Some(Self::ProjectDataFolderMode),
+            168 => Some(Self::MarkerScaleIndex),
             169 => Some(Self::ProjectHeaderFlag),
             172 => Some(Self::Event172Extended),
             192 => Some(Self::LegacyChannelNameOrHostApp),
@@ -316,21 +392,22 @@ impl KnownEvent {
             205 => Some(Self::TimeMarkerName),
             206 => Some(Self::ProjectGenre),
             207 => Some(Self::ProjectAuthor),
-            209 => Some(Self::ChannelPolyphony),
+            209 => Some(Self::ChannelEcho),
             212 => Some(Self::WindowPositions),
             213 => Some(Self::PluginData),
             215 => Some(Self::ChannelParams),
-            216 => Some(Self::TimeMarkerData),
+            216 => Some(Self::InitControlValues),
             218 => Some(Self::ChannelEnvelope),
             219 => Some(Self::ChannelLevels),
-            221 => Some(Self::ChannelFilter),
+            221 => Some(Self::ChannelPolyphony),
             223 => Some(Self::PatternControllers),
             224 => Some(Self::PatternNotes),
-            225 => Some(Self::InitControlValues),
+            225 => Some(Self::MixerParams),
             226 => Some(Self::RemoteControllerLink),
-            227 => Some(Self::Event227),
-            228 => Some(Self::ChannelExtraData),
-            229 => Some(Self::ChannelTracking),
+            227 => Some(Self::AutomationLink),
+            228 => Some(Self::ChannelTracking),
+            229 => Some(Self::ChannelAdjust),
+            230 => Some(Self::LinkFormula),
             231 => Some(Self::ChannelGroupName),
             233 => Some(Self::PlaylistItems),
             234 => Some(Self::AutomationData),
@@ -340,8 +417,9 @@ impl KnownEvent {
             238 => Some(Self::PlaylistTrackInfo),
             239 => Some(Self::PlaylistTrackLegacyName),
             241 => Some(Self::ArrangementName),
-            242 => Some(Self::ArrangementSummary),
-            243 => Some(Self::TimeMarkerFooter),
+            242 => Some(Self::PlaylistView),
+            243 => Some(Self::ScaleHighlight),
+            251 => Some(Self::ChannelLoopPoints),
             _ => None,
         }
     }

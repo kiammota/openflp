@@ -5,17 +5,25 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::automation::{
-    parse_automation_data, parse_init_controls, AutomationClip, InitControlEntry,
-    RemoteControllerLink,
+    parse_automation_data, parse_init_controls, AutomationClip, AutomationLink, InitControlEntry,
+    LinkKind, RemoteControllerLink,
 };
-use crate::channels::{Channel, ChannelType, RgbColor};
+use crate::channels::{
+    Channel, ChannelAdjust, ChannelEcho, ChannelEnvelope, ChannelPolyphony, ChannelTracking,
+    ChannelType, RgbColor,
+};
 use crate::container::{FlHeader, FlpContainer, ParseLimits};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext, Severity};
 use crate::error::Result;
 use crate::events::{parse_event_stream, KnownEvent, RawEvent};
-use crate::mixer::{parse_mixer_param_flags, parse_routing_targets, Mixer, MixerInsert, MixerSlot};
+use crate::mixer::{
+    apply_mixer_param_records, parse_mixer_param_flags, parse_mixer_param_records,
+    parse_routing_targets, Mixer, MixerInsert, MixerSlot,
+};
 use crate::patterns::{parse_pattern_controllers, parse_pattern_notes, Pattern};
-use crate::playlist::{parse_playlist_items, Arrangement, PlaylistTrack};
+use crate::playlist::{
+    parse_playlist_items, Arrangement, PlaylistTrack, PlaylistView, TimeMarker, TimeMarkerAction,
+};
 use crate::plugins::PluginState;
 use crate::reader::{decode_ansi_string, decode_flp_string, StringEncoding};
 use crate::samples::SampleReference;
@@ -33,13 +41,13 @@ pub struct ParseOptions {
     pub version_override: Option<FlVersion>,
 }
 
-/// Time signature representation (`numerator / denominator`).
+/// Time signature representation (`numerator / denominator` or steps per beat).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimeSignature {
     /// Numerator (beats per bar, e.g., `4`).
     pub numerator: u8,
-    /// Denominator (beat unit, e.g., `4`).
+    /// Denominator / steps per beat (`eid 18`, e.g., `4`).
     pub denominator: u8,
 }
 
@@ -52,67 +60,14 @@ impl Default for TimeSignature {
     }
 }
 
-/// Action kind encoded in the upper byte of a time marker (`eid 148`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Piano roll scale highlighting settings (`eid 243`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum TimeMarkerAction {
-    /// `0` — Standard section/marker label.
-    None,
-    /// `1` — Jump to marker.
-    Jump,
-    /// `2` — Loop marker.
-    Loop,
-    /// `3` — Pause playback.
-    Pause,
-    /// `4` — Skip marker.
-    Skip,
-    /// `5` — Start marker.
-    Start,
-    /// `6` — Punch in.
-    PunchIn,
-    /// `7` — Punch out.
-    PunchOut,
-    /// `8` — Time signature change (`33` / `34`).
-    TimeSignature,
-    /// `9` — Song start.
-    SongStart,
-    /// Other raw action byte.
-    Unknown(u8),
-}
-
-impl TimeMarkerAction {
-    /// Maps raw action byte from `eid 148 >> 24`.
-    pub const fn from_u8(val: u8) -> Self {
-        match val {
-            0 => Self::None,
-            1 => Self::Jump,
-            2 => Self::Loop,
-            3 => Self::Pause,
-            4 => Self::Skip,
-            5 => Self::Start,
-            6 => Self::PunchIn,
-            7 => Self::PunchOut,
-            8 => Self::TimeSignature,
-            9 => Self::SongStart,
-            other => Self::Unknown(other),
-        }
-    }
-}
-
-/// A timeline marker or time signature change (`eid 148` + `33` + `34` + `205`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct TimeMarker {
-    /// Marker position in ticks (`raw_148 & 0x00FF_FFFF`).
-    pub position: u32,
-    /// Marker action (`raw_148 >> 24`).
-    pub action: TimeMarkerAction,
-    /// Marker label (`eid 205`).
-    pub name: String,
-    /// Numerator when `action == TimeMarkerAction::TimeSignature` (`eid 33`).
-    pub numerator: Option<u8>,
-    /// Denominator when `action == TimeMarkerAction::TimeSignature` (`eid 34`).
-    pub denominator: Option<u8>,
+pub struct ScaleHighlight {
+    /// Scale mode (`bytes[0..4]`).
+    pub mode: i32,
+    /// Root note (`bytes[4..8]`).
+    pub root: i32,
 }
 
 /// Project-level metadata and global transport/settings.
@@ -133,6 +88,8 @@ pub struct ProjectInfo {
     pub comments_rtf: String,
     /// Project data folder path (`eid 202`).
     pub data_path: String,
+    /// Data folder mode (`eid 167`).
+    pub data_folder_mode: Option<u32>,
     /// Host application string (`eid 192` in FL 25+, e.g., `"FL Studio 26.1.7.5654.5654"`).
     pub host_app: Option<String>,
     /// Raw license / registration string (`eid 200`).
@@ -143,22 +100,40 @@ pub struct ProjectInfo {
     pub tempo_bpm: f64,
     /// Initial project time signature (`eid 17` / `eid 18`).
     pub time_signature: TimeSignature,
+    /// Bar display mode (`eid 35`: `true` = time signature, `false` = time division).
+    pub bar_as_signature: Option<bool>,
     /// Currently selected pattern index (`eid 67`).
     pub current_pattern: Option<u16>,
-    /// Currently active arrangement index (`eid 36`).
+    /// Currently active arrangement index (`eid 100` / `eid 36`).
     pub current_arrangement: Option<u16>,
+    /// Channel Rack filter group names in declaration order (`eid 231`).
+    pub groups: Vec<String>,
+    /// Currently selected Channel Rack filter group index (`eid 146`, `None` when `u32::MAX`).
+    pub current_group: Option<u32>,
     /// Loop/Song mode active flag (`eid 9`).
     pub loop_active: bool,
     /// Show info dialog on load (`eid 10`).
     pub show_info: bool,
-    /// Global shuffle amount (`eid 11`).
+    /// Global shuffle amount (`eid 11`, `0..=128`).
     pub shuffle: u8,
-    /// Main pitch offset in cents (`eid 12`).
-    pub main_pitch: Option<i8>,
-    /// Master volume word (`eid 80`).
+    /// Panning law (`eid 23`: `0` circular, `2` triangular).
+    pub panning_law: Option<u8>,
+    /// Fast declick for cut groups (`eid 40`).
+    pub fast_declick: Option<bool>,
+    /// Automatic crossfades (`eid 44`).
+    pub auto_crossfades: Option<bool>,
+    /// Performance mode (`eid 31`).
+    pub performance_mode: Option<bool>,
+    /// Main pitch offset in cents (`eid 80` signed `i16`, or legacy `eid 12`).
+    pub main_pitch: Option<i16>,
+    /// Master/Main volume (`0..=16000`, `12800` = unity, from `eid 225` `0x4000_0000`).
     pub master_volume_raw: Option<u16>,
-    /// Play truncated notes in clips (`eid 35`).
+    /// Play truncated notes in clips (`eid 30` / `eid 35`).
     pub play_truncated_notes: Option<bool>,
+    /// Playlist scroll/zoom view (`eid 242`).
+    pub playlist_view: Option<PlaylistView>,
+    /// Piano roll scale highlighting (`eid 243`).
+    pub scale_highlight: Option<ScaleHighlight>,
     /// Raw timestamp block (`eid 237`), if present.
     pub raw_timestamp: Option<Arc<[u8]>>,
 }
@@ -193,15 +168,17 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     /// Playlist arrangements (primary arrangement + any additional arrangements).
     pub arrangements: Vec<Arrangement>,
-    /// Timeline markers and time signature changes.
+    /// All timeline markers and time/key signature changes across the project.
     pub markers: Vec<TimeMarker>,
-    /// Mixer state (inserts, effect slots, and routing).
+    /// Mixer state (inserts, effect slots, parameters, and routing).
     pub mixer: Mixer,
     /// Automation clip curves (`eid 234`).
     pub automations: Vec<AutomationClip>,
-    /// Remote parameter links (`eid 226`).
+    /// Automation clip & internal controller links (`eid 227` + `eid 230`).
+    pub automation_links: Vec<AutomationLink>,
+    /// Remote MIDI controller parameter links (`eid 226`).
     pub remote_links: Vec<RemoteControllerLink>,
-    /// Initialized parameter entries (`eid 225`).
+    /// Initialized parameter entries (`eid 216`).
     pub init_controls: Vec<InitControlEntry>,
     /// Complete ordered list of raw FLP events from `FLdt`.
     pub raw_events: Vec<RawEvent>,
@@ -412,6 +389,27 @@ struct PendingMarker {
     action: TimeMarkerAction,
     numerator: Option<u8>,
     denominator: Option<u8>,
+    root_note: Option<u8>,
+    scale_mask: Option<u16>,
+    scale_index: Option<i32>,
+    marker_flag: Option<u8>,
+    scope: ActiveSection,
+}
+
+impl PendingMarker {
+    fn into_marker(self, name: String) -> TimeMarker {
+        TimeMarker {
+            position: self.position,
+            action: self.action,
+            name,
+            numerator: self.numerator,
+            denominator: self.denominator,
+            root_note: self.root_note,
+            scale_mask: self.scale_mask,
+            scale_index: self.scale_index,
+            marker_flag: self.marker_flag,
+        }
+    }
 }
 
 struct SemanticInterpreter {
@@ -427,6 +425,7 @@ struct SemanticInterpreter {
     markers: Vec<TimeMarker>,
     mixer: Mixer,
     automations: Vec<AutomationClip>,
+    automation_links: Vec<AutomationLink>,
     remote_links: Vec<RemoteControllerLink>,
     init_controls: Vec<InitControlEntry>,
     unknown_events: Vec<UnknownEvent>,
@@ -436,6 +435,8 @@ struct SemanticInterpreter {
     current_group: Option<String>,
     pending_plugin_name: Option<String>,
     pending_marker: Option<PendingMarker>,
+    pending_loop_channel: Option<u16>,
+    pending_cut_groups: Option<u32>,
     next_mixer_insert: usize,
 }
 
@@ -449,7 +450,7 @@ impl SemanticInterpreter {
         diagnostics: Vec<Diagnostic>,
     ) -> Self {
         let info = ProjectInfo {
-            tempo_bpm: 140.0, // FL Studio classic default if no tempo event emitted
+            tempo_bpm: 140.0,
             ..Default::default()
         };
         Self {
@@ -465,6 +466,7 @@ impl SemanticInterpreter {
             markers: Vec::new(),
             mixer: Mixer::default(),
             automations: Vec::new(),
+            automation_links: Vec::new(),
             remote_links: Vec::new(),
             init_controls: Vec::new(),
             unknown_events: Vec::new(),
@@ -473,6 +475,8 @@ impl SemanticInterpreter {
             current_group: None,
             pending_plugin_name: None,
             pending_marker: None,
+            pending_loop_channel: None,
+            pending_cut_groups: None,
             next_mixer_insert: 0,
         }
     }
@@ -550,20 +554,49 @@ impl SemanticInterpreter {
         idx
     }
 
+    fn push_marker(&mut self, marker: TimeMarker, scope: ActiveSection) {
+        match scope {
+            ActiveSection::Pattern(pi) => {
+                if let Some(pat) = self.patterns.get_mut(pi) {
+                    pat.markers.push(marker.clone());
+                }
+            }
+            ActiveSection::Arrangement(ai) => {
+                if let Some(arr) = self.arrangements.get_mut(ai) {
+                    arr.markers.push(marker.clone());
+                }
+            }
+            _ => {}
+        }
+        self.markers.push(marker);
+    }
+
+    fn flush_pending_marker(&mut self, name: String) {
+        if let Some(pm) = self.pending_marker.take() {
+            let scope = pm.scope;
+            let marker = pm.into_marker(name);
+            self.push_marker(marker, scope);
+        }
+    }
+
     fn interpret(mut self, raw_events: Vec<RawEvent>) -> Project {
         for ev in &raw_events {
             self.process_event(ev);
         }
+        self.flush_pending_marker(String::new());
 
-        // Flush trailing pending time marker if any
-        if let Some(m) = self.pending_marker.take() {
-            self.markers.push(TimeMarker {
-                position: m.position,
-                action: m.action,
-                name: String::new(),
-                numerator: m.numerator,
-                denominator: m.denominator,
-            });
+        // Resolve automation clip links (`eid 227` where kind == AutomationClip) onto AutomationClip.
+        for link in &self.automation_links {
+            if link.kind == LinkKind::AutomationClip {
+                if let Some(auto) = self
+                    .automations
+                    .iter_mut()
+                    .find(|a| a.channel_index == link.source_id)
+                {
+                    auto.raw_targets.push(link.raw_target);
+                    auto.targets.push(link.target);
+                }
+            }
         }
 
         Project {
@@ -578,6 +611,7 @@ impl SemanticInterpreter {
             markers: self.markers,
             mixer: self.mixer,
             automations: self.automations,
+            automation_links: self.automation_links,
             remote_links: self.remote_links,
             init_controls: self.init_controls,
             raw_events,
@@ -611,22 +645,27 @@ impl SemanticInterpreter {
         match known {
             // Section transitions
             KnownEvent::NewChannel => {
+                self.flush_pending_marker(String::new());
                 let ch_idx = ev.payload.as_u32().unwrap_or(0) as u16;
                 let vec_idx = self.channels.len();
                 let mut ch = Channel::new(ch_idx);
                 ch.group_name = self.current_group.clone();
                 self.channels.push(ch);
                 self.pending_plugin_name = None;
+                self.pending_cut_groups = None;
                 self.section = ActiveSection::Channel(vec_idx);
             }
             KnownEvent::NewPattern => {
+                self.flush_pending_marker(String::new());
                 let pat_idx = ev.payload.as_u32().unwrap_or(0) as u16;
                 let vec_idx = self.patterns.len();
                 self.patterns.push(Pattern::new(pat_idx));
                 self.pending_plugin_name = None;
+                self.pending_loop_channel = None;
                 self.section = ActiveSection::Pattern(vec_idx);
             }
             KnownEvent::NewArrangement => {
+                self.flush_pending_marker(String::new());
                 let arr_idx = ev.payload.as_u32().unwrap_or(0) as u16;
                 let vec_idx = self.arrangements.len();
                 self.arrangements.push(Arrangement::new(arr_idx));
@@ -634,6 +673,7 @@ impl SemanticInterpreter {
                 self.section = ActiveSection::Arrangement(vec_idx);
             }
             KnownEvent::MixerInsertParams => {
+                self.flush_pending_marker(String::new());
                 let insert_idx = self.next_mixer_insert;
                 self.next_mixer_insert += 1;
                 self.ensure_mixer_insert(insert_idx);
@@ -703,29 +743,30 @@ impl SemanticInterpreter {
             }
             KnownEvent::TimeSigNumerator => {
                 if let Some(v) = ev.payload.as_u32() {
-                    let num = v as u8;
-                    if let Some(ref mut pm) = self.pending_marker {
-                        pm.numerator = Some(num);
-                    } else {
-                        self.info.time_signature.numerator = num;
-                    }
+                    self.info.time_signature.numerator = v as u8;
                 }
             }
             KnownEvent::TimeSigDenominator => {
                 if let Some(v) = ev.payload.as_u32() {
-                    let den = v as u8;
-                    if let Some(ref mut pm) = self.pending_marker {
-                        pm.denominator = Some(den);
-                    } else {
-                        self.info.time_signature.denominator = den;
-                    }
+                    self.info.time_signature.denominator = v as u8;
                 }
+            }
+            KnownEvent::BarDisplayMode => {
+                self.info.bar_as_signature = ev.payload.as_u32().map(|v| v != 0);
             }
             KnownEvent::CurrentPattern => {
                 self.info.current_pattern = ev.payload.as_u32().map(|v| v as u16);
             }
             KnownEvent::CurrentArrangement => {
                 self.info.current_arrangement = ev.payload.as_u32().map(|v| v as u16);
+            }
+            KnownEvent::CurrentArrangementOrMixer => {
+                if let Some(v) = ev.payload.as_u32() {
+                    if self.mixer.inserts.is_empty() && self.info.current_arrangement.is_none() {
+                        self.info.current_arrangement = Some(v as u16);
+                    }
+                    self.mixer.current_insert = Some(v as u16);
+                }
             }
             KnownEvent::LoopActive => {
                 self.info.loop_active = ev.payload.as_u32().unwrap_or(0) != 0;
@@ -736,13 +777,27 @@ impl SemanticInterpreter {
             KnownEvent::Shuffle => {
                 self.info.shuffle = ev.payload.as_u32().unwrap_or(0) as u8;
             }
+            KnownEvent::ChannelFxFlag => {
+                self.info.panning_law = ev.payload.as_u32().map(|v| v as u8);
+            }
+            KnownEvent::FastDeclick => {
+                self.info.fast_declick = ev.payload.as_u32().map(|v| v != 0);
+            }
+            KnownEvent::AutoCrossfades => {
+                self.info.auto_crossfades = ev.payload.as_u32().map(|v| v != 0);
+            }
+            KnownEvent::PerformanceMode => {
+                self.info.performance_mode = ev.payload.as_u32().map(|v| v != 0);
+            }
+            KnownEvent::MainPitchCents => {
+                self.info.main_pitch = ev.payload.as_u32().map(|v| v as u16 as i16);
+            }
             KnownEvent::MainPitch => {
-                self.info.main_pitch = ev.payload.as_u32().map(|v| v as u8 as i8);
+                if self.info.main_pitch.is_none() {
+                    self.info.main_pitch = ev.payload.as_u32().map(|v| i16::from(v as u8 as i8));
+                }
             }
-            KnownEvent::MasterVolume => {
-                self.info.master_volume_raw = ev.payload.as_u32().map(|v| v as u16);
-            }
-            KnownEvent::PlayTruncatedNotes => {
+            KnownEvent::PlayTruncatedNotesAlt => {
                 self.info.play_truncated_notes = ev.payload.as_u32().map(|v| v != 0);
             }
             KnownEvent::ProjectTitle => {
@@ -781,6 +836,9 @@ impl SemanticInterpreter {
                     self.info.data_path = self.decode_text(b, ev.offset, ev.id);
                 }
             }
+            KnownEvent::ProjectDataFolderMode => {
+                self.info.data_folder_mode = ev.payload.as_u32();
+            }
             KnownEvent::LicenseKey => {
                 if let Some(b) = ev.payload.as_bytes() {
                     self.info.license_key = Some(self.decode_text(b, ev.offset, ev.id));
@@ -792,11 +850,37 @@ impl SemanticInterpreter {
             KnownEvent::ChannelGroupName => {
                 if let Some(b) = ev.payload.as_bytes() {
                     let name = self.decode_text(b, ev.offset, ev.id);
+                    self.info.groups.push(name.clone());
                     self.current_group = Some(name);
                 }
             }
-            KnownEvent::MixerCurrentInsert => {
-                self.mixer.current_insert = ev.payload.as_u32().map(|v| v as u16);
+            KnownEvent::CurrentGroupIndex => {
+                if let Some(v) = ev.payload.as_u32() {
+                    self.info.current_group = (v != u32::MAX).then_some(v);
+                }
+            }
+            KnownEvent::PlaylistView => {
+                if let Some(arc) = ev.payload.as_arc_bytes() {
+                    let view = PlaylistView::from_arc(Arc::clone(arc));
+                    self.info.playlist_view = Some(view);
+                    if let ActiveSection::Arrangement(ai) = self.section {
+                        if let Some(arr) = self.arrangements.get_mut(ai) {
+                            arr.raw_summary = Some(Arc::clone(arc));
+                        }
+                    }
+                }
+            }
+            KnownEvent::ScaleHighlight => {
+                if let Some(b) = ev.payload.as_bytes() {
+                    if b.len() >= 8 {
+                        let mode = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                        let root = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                        self.info.scale_highlight = Some(ScaleHighlight { mode, root });
+                    }
+                }
+            }
+            KnownEvent::MixerInsertCount => {
+                self.mixer.declared_insert_count = ev.payload.as_u32().map(|v| v as u16);
             }
 
             // Shared / context-sensitive events
@@ -981,7 +1065,14 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ChannelIcon => {
+            KnownEvent::ChannelZipped => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.zipped = v != 0;
+                    }
+                }
+            }
+            KnownEvent::ChannelSamplerFlags => {
                 if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
                     if let Some(ch) = self.channels.get_mut(ci) {
                         ch.icon = Some(v);
@@ -1006,14 +1097,10 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ChannelVolByte => {
+            KnownEvent::ChannelLockedOrVolByte => {
                 if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
                     if let Some(ch) = self.channels.get_mut(ci) {
-                        if ch.raw_volume.is_none() {
-                            let w = v as u16;
-                            ch.raw_volume = Some(w);
-                            ch.volume = Some(f32::from(w) / 128.0);
-                        }
+                        ch.locked = v != 0;
                     }
                 }
             }
@@ -1031,7 +1118,14 @@ impl SemanticInterpreter {
             KnownEvent::ChannelPan => {
                 if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
                     if let Some(ch) = self.channels.get_mut(ci) {
-                        if ch.raw_pan.is_none() {
+                        if self.profile.mixer_place_base == 0x2000 {
+                            if ch.mixer_track.is_none() {
+                                let signed = (v as u8) as i8;
+                                if signed >= 0 {
+                                    ch.mixer_track = Some(signed as u16);
+                                }
+                            }
+                        } else if ch.raw_pan.is_none() {
                             let w = v as u16;
                             ch.raw_pan = Some(w);
                             ch.pan = Some((f32::from(w) - 64.0) / 64.0);
@@ -1048,10 +1142,57 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ChannelPitchRange => {
+            KnownEvent::ChannelRootNote => {
                 if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
                     if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.root_note = Some(v.min(127) as u8);
+                    }
+                }
+            }
+            KnownEvent::ChannelFineTuneCents => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.fine_tune_cents = Some(v as i32);
+                    }
+                }
+            }
+            KnownEvent::ChannelTimeShift => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.time_shift = Some(v as u16);
+                    }
+                }
+            }
+            KnownEvent::ChannelShift => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.swing_share = Some(v as u16);
+                    }
+                }
+            }
+            KnownEvent::ChannelLayerChild => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.layer_children.push(v as u16);
+                    }
+                }
+            }
+            KnownEvent::ChannelGroupIndex => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.group_index = Some(v);
                         ch.pitch_range = Some(v);
+                    }
+                }
+            }
+            KnownEvent::ChannelCutGroups => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    self.pending_cut_groups = Some(v);
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        if let Some(ref mut poly) = ch.polyphony {
+                            poly.cut_group = Some((v & 0xFFFF) as u16);
+                            poly.cut_by = Some((v >> 16) as u16);
+                        }
                     }
                 }
             }
@@ -1074,12 +1215,23 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ChannelPolyphony => {
+            KnownEvent::ChannelEcho => {
                 if let (ActiveSection::Channel(ci), Some(arc)) =
                     (self.section, ev.payload.as_arc_bytes())
                 {
                     if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.echo = ChannelEcho::from_bytes(arc);
                         ch.raw_polyphony = Some(Arc::clone(arc));
+                    }
+                }
+            }
+            KnownEvent::ChannelEchoMod => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        if let Some(ref mut echo) = ch.echo {
+                            echo.mod_y = Some((v & 0xFFFF) as u16);
+                            echo.mod_x = Some((v >> 16) as u16);
+                        }
                     }
                 }
             }
@@ -1103,11 +1255,21 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ChannelFilter => {
+            KnownEvent::ChannelPolyphony => {
                 if let (ActiveSection::Channel(ci), Some(arc)) =
                     (self.section, ev.payload.as_arc_bytes())
                 {
                     if let Some(ch) = self.channels.get_mut(ci) {
+                        if arc.len() >= 9 {
+                            let cut_raw = self.pending_cut_groups;
+                            ch.polyphony = Some(ChannelPolyphony {
+                                max_voices: u32::from_le_bytes([arc[0], arc[1], arc[2], arc[3]]),
+                                slide_time: u32::from_le_bytes([arc[4], arc[5], arc[6], arc[7]]),
+                                flags: arc[8],
+                                cut_group: cut_raw.map(|v| (v & 0xFFFF) as u16),
+                                cut_by: cut_raw.map(|v| (v >> 16) as u16),
+                            });
+                        }
                         ch.raw_filter = Some(Arc::clone(arc));
                     }
                 }
@@ -1117,7 +1279,43 @@ impl SemanticInterpreter {
                     (self.section, ev.payload.as_arc_bytes())
                 {
                     if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.envelopes
+                            .push(ChannelEnvelope::from_arc(Arc::clone(arc)));
                         ch.raw_envelopes.push(Arc::clone(arc));
+                    }
+                }
+            }
+            KnownEvent::ChannelTracking => {
+                if let (ActiveSection::Channel(ci), Some(b)) = (self.section, ev.payload.as_bytes())
+                {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        if let Some(trk) = ChannelTracking::from_bytes(b) {
+                            if ch.tracking_volume.is_none() {
+                                ch.tracking_volume = Some(trk);
+                            } else {
+                                ch.tracking_key = Some(trk);
+                            }
+                        }
+                    }
+                }
+            }
+            KnownEvent::ChannelAdjust => {
+                if let (ActiveSection::Channel(ci), Some(b)) = (self.section, ev.payload.as_bytes())
+                {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.adjust = ChannelAdjust::from_bytes(b);
+                    }
+                }
+            }
+            KnownEvent::ChannelLoopPoints => {
+                if let (ActiveSection::Channel(ci), Some(b)) = (self.section, ev.payload.as_bytes())
+                {
+                    if b.len() >= 8 {
+                        if let Some(ch) = self.channels.get_mut(ci) {
+                            let start = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                            let end = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                            ch.loop_points = Some((start, end));
+                        }
                     }
                 }
             }
@@ -1137,6 +1335,47 @@ impl SemanticInterpreter {
                 {
                     if let Some(pat) = self.patterns.get_mut(pi) {
                         pat.color = Some(RgbColor::from_fl_u32(raw));
+                    }
+                }
+            }
+            KnownEvent::PatternLength => {
+                if let (ActiveSection::Pattern(pi), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(pat) = self.patterns.get_mut(pi) {
+                        pat.length = (v != 0).then_some(v);
+                    }
+                }
+            }
+            KnownEvent::PatternLoopChannel => {
+                if let (ActiveSection::Pattern(_), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    self.pending_loop_channel = Some(v as u16);
+                }
+            }
+            KnownEvent::PatternLoopSteps => {
+                if let (ActiveSection::Pattern(pi), Some(steps)) =
+                    (self.section, ev.payload.as_u32())
+                {
+                    if let Some(ch) = self.pending_loop_channel.take() {
+                        if let Some(pat) = self.patterns.get_mut(pi) {
+                            pat.channel_loops.push((ch, steps));
+                        }
+                    }
+                }
+            }
+            KnownEvent::PatternLoopType => {
+                if let (ActiveSection::Pattern(pi), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(pat) = self.patterns.get_mut(pi) {
+                        pat.loop_mode = Some(v);
+                    }
+                }
+            }
+            KnownEvent::PatternLoopOff => {
+                if let (ActiveSection::Pattern(pi), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if v != 0 {
+                        if let Some(pat) = self.patterns.get_mut(pi) {
+                            if pat.loop_mode.is_none() {
+                                pat.loop_mode = Some(1);
+                            }
+                        }
                     }
                 }
             }
@@ -1224,17 +1463,6 @@ impl SemanticInterpreter {
                     }
                 }
             }
-            KnownEvent::ArrangementSummary => {
-                if let Some(arc) = ev.payload.as_arc_bytes() {
-                    let arr_idx = match self.section {
-                        ActiveSection::Arrangement(ai) => ai,
-                        _ => self.ensure_primary_arrangement(),
-                    };
-                    if let Some(arr) = self.arrangements.get_mut(arr_idx) {
-                        arr.raw_summary = Some(Arc::clone(arc));
-                    }
-                }
-            }
             KnownEvent::PlaylistItems => {
                 if let Some(b) = ev.payload.as_bytes() {
                     let arr_idx = match self.section {
@@ -1278,6 +1506,7 @@ impl SemanticInterpreter {
                 }
             }
             KnownEvent::PlaylistTrackInfo => {
+                self.flush_pending_marker(String::new());
                 if let Some(arc) = ev.payload.as_arc_bytes() {
                     let arr_idx = match self.section {
                         ActiveSection::Arrangement(ai) => ai,
@@ -1321,18 +1550,10 @@ impl SemanticInterpreter {
                 }
             }
 
-            // Time markers
+            // Time and Key Markers
             KnownEvent::TimeMarkerAction => {
                 if let Some(raw) = ev.payload.as_u32() {
-                    if let Some(prev) = self.pending_marker.take() {
-                        self.markers.push(TimeMarker {
-                            position: prev.position,
-                            action: prev.action,
-                            name: String::new(),
-                            numerator: prev.numerator,
-                            denominator: prev.denominator,
-                        });
-                    }
+                    self.flush_pending_marker(String::new());
                     let action = TimeMarkerAction::from_u8((raw >> 24) as u8);
                     let position = raw & 0x00FF_FFFF;
                     self.pending_marker = Some(PendingMarker {
@@ -1340,21 +1561,48 @@ impl SemanticInterpreter {
                         action,
                         numerator: None,
                         denominator: None,
+                        root_note: None,
+                        scale_mask: None,
+                        scale_index: None,
+                        marker_flag: None,
+                        scope: self.section,
                     });
+                }
+            }
+            KnownEvent::TimeMarkerNumerator => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.numerator = Some(v as u8);
+                }
+            }
+            KnownEvent::TimeMarkerDenominator => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.denominator = Some(v as u8);
+                }
+            }
+            KnownEvent::MarkerFlag => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.marker_flag = Some(v as u8);
+                }
+            }
+            KnownEvent::MarkerRoot => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.root_note = Some(v as u8);
+                }
+            }
+            KnownEvent::MarkerScale => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.scale_mask = Some(v as u16);
+                }
+            }
+            KnownEvent::MarkerScaleIndex => {
+                if let (Some(pm), Some(v)) = (&mut self.pending_marker, ev.payload.as_u32()) {
+                    pm.scale_index = Some(v as i32);
                 }
             }
             KnownEvent::TimeMarkerName => {
                 if let Some(b) = ev.payload.as_bytes() {
                     let name = self.decode_text(b, ev.offset, ev.id);
-                    if let Some(pm) = self.pending_marker.take() {
-                        self.markers.push(TimeMarker {
-                            position: pm.position,
-                            action: pm.action,
-                            name,
-                            numerator: pm.numerator,
-                            denominator: pm.denominator,
-                        });
-                    }
+                    self.flush_pending_marker(name);
                 }
             }
 
@@ -1378,13 +1626,22 @@ impl SemanticInterpreter {
                     }
                 }
             }
+            KnownEvent::MixerInsertIcon => {
+                if let (ActiveSection::MixerInsert { insert_idx, .. }, Some(raw)) =
+                    (self.section, ev.payload.as_u32())
+                {
+                    if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
+                        ins.icon = Some(raw);
+                    }
+                }
+            }
             KnownEvent::MixerInsertInput => {
                 if let (ActiveSection::MixerInsert { insert_idx, .. }, Some(raw)) =
                     (self.section, ev.payload.as_u32())
                 {
                     let signed = raw as i32;
                     if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
-                        ins.input = if signed < 0 { None } else { Some(signed) };
+                        ins.input = (signed >= 0).then_some(signed);
                     }
                 }
             }
@@ -1394,7 +1651,25 @@ impl SemanticInterpreter {
                 {
                     let signed = raw as i32;
                     if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
-                        ins.output = if signed < 0 { None } else { Some(signed) };
+                        ins.output = (signed >= 0).then_some(signed);
+                    }
+                }
+            }
+            KnownEvent::MixerInsertRecSource => {
+                if let (ActiveSection::MixerInsert { insert_idx, .. }, Some(raw)) =
+                    (self.section, ev.payload.as_u32())
+                {
+                    if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
+                        ins.rec_source = Some(raw as i32);
+                    }
+                }
+            }
+            KnownEvent::MixerInsertMonitor => {
+                if let (ActiveSection::MixerInsert { insert_idx, .. }, Some(raw)) =
+                    (self.section, ev.payload.as_u32())
+                {
+                    if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
+                        ins.monitor_mode = Some(raw as i32);
                     }
                 }
             }
@@ -1414,6 +1689,36 @@ impl SemanticInterpreter {
                     if let Some(ins) = self.mixer.inserts.get_mut(insert_idx) {
                         ins.route_to_master = Some(v != 0);
                     }
+                }
+            }
+            KnownEvent::MixerParams => {
+                if let Some(arc) = ev.payload.as_arc_bytes() {
+                    let (records, remainder) =
+                        parse_mixer_param_records(arc, self.limits.max_records_per_event);
+                    if remainder != 0 {
+                        self.diagnostics.push(Diagnostic {
+                            severity: Severity::Warning,
+                            code: DiagnosticCode::PartialRecordRemainder,
+                            offset: Some(ev.offset),
+                            event_id: Some(ev.id),
+                            context: DiagnosticContext::Mixer {
+                                insert: 0,
+                                slot: None,
+                            },
+                            message: format!(
+                                "MixerParams ({} bytes) has {remainder} trailing byte(s)",
+                                arc.len()
+                            ),
+                        });
+                    }
+                    if let Some(main_vol) = apply_mixer_param_records(
+                        &mut self.mixer,
+                        &records,
+                        self.profile.mixer_place_base,
+                    ) {
+                        self.info.master_volume_raw = Some(main_vol);
+                    }
+                    self.mixer.raw_param_records.extend(records);
                 }
             }
 
@@ -1448,8 +1753,25 @@ impl SemanticInterpreter {
                         name: ch_name,
                         declared_points,
                         points,
+                        raw_targets: Vec::new(),
+                        targets: Vec::new(),
                         raw_data: Arc::clone(arc),
                     });
+                }
+            }
+            KnownEvent::AutomationLink => {
+                if let Some(arc) = ev.payload.as_arc_bytes() {
+                    if let Some(link) = AutomationLink::from_arc(Arc::clone(arc)) {
+                        self.automation_links.push(link);
+                    }
+                }
+            }
+            KnownEvent::LinkFormula => {
+                if let Some(b) = ev.payload.as_bytes() {
+                    let formula = self.decode_text(b, ev.offset, ev.id);
+                    if let Some(last) = self.automation_links.last_mut() {
+                        last.formula = Some(formula);
+                    }
                 }
             }
             KnownEvent::RemoteControllerLink => {
@@ -1479,9 +1801,8 @@ impl SemanticInterpreter {
                 }
             }
 
-            // Preserved known events whose binary internals are channel/window/aux metadata
+            // Preserved known events whose internal bytes remain opaque/aux metadata
             KnownEvent::ChannelMixFlag
-            | KnownEvent::ChannelFxFlag
             | KnownEvent::RegisteredFlag
             | KnownEvent::ChannelClipUseLoopPoints
             | KnownEvent::ChannelFxDelayFlag
@@ -1494,24 +1815,14 @@ impl SemanticInterpreter {
             | KnownEvent::ChannelDelayPan
             | KnownEvent::ChannelCutoffWord
             | KnownEvent::ChannelResonanceWord
-            | KnownEvent::ChannelPreamp
-            | KnownEvent::ChannelShift
             | KnownEvent::ChannelDelayTime
-            | KnownEvent::ChannelSwingMix
             | KnownEvent::WindowLayoutId
-            | KnownEvent::ChannelLayerFlags
             | KnownEvent::ChannelSampleRange
-            | KnownEvent::ChannelFineTune
-            | KnownEvent::CurrentInsertId
-            | KnownEvent::ProjectTimeOffset
+            | KnownEvent::ChannelLayerFlags
             | KnownEvent::ProjectHeaderFlag
             | KnownEvent::Event172Extended
             | KnownEvent::WindowPositions
-            | KnownEvent::TimeMarkerData
-            | KnownEvent::Event227
-            | KnownEvent::ChannelExtraData
-            | KnownEvent::ChannelTracking
-            | KnownEvent::TimeMarkerFooter => {}
+            | KnownEvent::FileEnd => {}
         }
     }
 }

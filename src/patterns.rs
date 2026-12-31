@@ -1,8 +1,9 @@
-//! Patterns, Piano Roll notes (`24`-byte records), and pattern controller events.
+//! Patterns, Piano Roll notes (`24`-byte records), pattern loops, and controller events.
 
 use std::sync::Arc;
 
 use crate::channels::RgbColor;
+use crate::playlist::TimeMarker;
 use crate::reader::BinaryReader;
 
 /// Byte length of each Piano Roll note record inside event `224` (`PatternNotes`).
@@ -71,8 +72,6 @@ impl Note {
 }
 
 /// Decodes up to `max_records` 24-byte `Note` records from an event `224` payload.
-///
-/// Returns `(notes, remainder_bytes, truncated_by_limit)`.
 pub fn parse_pattern_notes(bytes: &[u8], max_records: usize) -> (Vec<Note>, usize, bool) {
     let total_records = bytes.len() / NOTE_RECORD_BYTES;
     let remainder = bytes.len() % NOTE_RECORD_BYTES;
@@ -184,7 +183,7 @@ pub fn parse_pattern_controllers(
     (out, remainder, truncated)
 }
 
-/// A Pattern containing Piano Roll notes and pattern-scoped controller automation.
+/// A Pattern containing Piano Roll notes, loop metadata, markers, and controller automation.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pattern {
@@ -194,6 +193,14 @@ pub struct Pattern {
     pub name: String,
     /// Pattern color (`eid 150`), if set.
     pub color: Option<RgbColor>,
+    /// Explicit pattern length in ticks (`eid 164`), if fixed (`None` = auto).
+    pub length: Option<u32>,
+    /// Per-channel loop lengths `(channel_index, step_count)` (`eid 160` + `eid 161`).
+    pub channel_loops: Vec<(u16, u32)>,
+    /// Pattern loop mode flag (`eid 26` / `eid 162`).
+    pub loop_mode: Option<u32>,
+    /// Pattern-scoped time/key markers.
+    pub markers: Vec<TimeMarker>,
     /// Piano Roll notes decoded from `eid 224`.
     pub notes: Vec<Note>,
     /// Pattern controller automation events decoded from `eid 223`.
@@ -208,6 +215,10 @@ impl Pattern {
             index,
             name: String::new(),
             color: None,
+            length: None,
+            channel_loops: Vec::new(),
+            loop_mode: None,
+            markers: Vec::new(),
             notes: Vec::new(),
             controllers: Vec::new(),
             raw_controllers: None,
@@ -222,18 +233,18 @@ mod tests {
     #[test]
     fn parses_24_byte_note_record() {
         let mut raw = Vec::new();
-        raw.extend_from_slice(&96u32.to_le_bytes()); // pos
-        raw.extend_from_slice(&0x4008u16.to_le_bytes()); // slide + default
-        raw.extend_from_slice(&2u16.to_le_bytes()); // channel 2
-        raw.extend_from_slice(&48u32.to_le_bytes()); // dur
-        raw.extend_from_slice(&60i32.to_le_bytes()); // C5
-        raw.extend_from_slice(&120u16.to_le_bytes()); // fine
-        raw.push(64); // release
-        raw.push(1); // midi channel
-        raw.push(64); // pan
-        raw.push(100); // velocity
-        raw.push(128); // mod_x
-        raw.push(128); // mod_y
+        raw.extend_from_slice(&96u32.to_le_bytes());
+        raw.extend_from_slice(&0x4008u16.to_le_bytes());
+        raw.extend_from_slice(&2u16.to_le_bytes());
+        raw.extend_from_slice(&48u32.to_le_bytes());
+        raw.extend_from_slice(&60i32.to_le_bytes());
+        raw.extend_from_slice(&120u16.to_le_bytes());
+        raw.push(64);
+        raw.push(1);
+        raw.push(64);
+        raw.push(100);
+        raw.push(128);
+        raw.push(128);
 
         let (notes, rem, trunc) = parse_pattern_notes(&raw, 100);
         assert_eq!(rem, 0);

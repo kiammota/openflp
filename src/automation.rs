@@ -1,13 +1,78 @@
-//! Automation clips, envelope curve points, remote controller links, and init controls.
+//! Automation clips, curve points, automation/internal controller links, and init controls.
 
 use std::sync::Arc;
 
+use crate::mixer::MIXER_PLACE_BASE;
 use crate::reader::BinaryReader;
 
 /// Byte length of each automation point inside event `234` (`AutomationData`).
 pub const AUTOMATION_POINT_BYTES: usize = 24;
 /// Minimum header size preceding automation points inside event `234`.
 pub const AUTOMATION_HEADER_BYTES: usize = 37;
+
+/// Decoded destination of a 32-bit FL Studio automation target identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AutomationTarget {
+    /// Project-global parameter (`place == 0x4000`, `param_id`).
+    Project {
+        /// Parameter identifier (`0x0000` main volume, etc.).
+        param_id: u16,
+    },
+    /// Mixer insert or effect slot parameter (`place >= 0x7000`).
+    Mixer {
+        /// Zero-based mixer insert index.
+        insert: usize,
+        /// Optional effect slot index (when `slot_or_param` refers to a slot parameter).
+        slot: usize,
+        /// Lower 16-bit parameter identifier.
+        param_id: u16,
+    },
+    /// Channel Rack parameter (`place < 0x4000`).
+    Channel {
+        /// Zero-based channel index.
+        channel: u16,
+        /// Lower 16-bit parameter identifier (`0x0011` volume, `0x0012` pan, etc., or plugin param when `>= 0x8000`).
+        param_id: u16,
+    },
+    /// Other/unmapped place range (`0x4001..0x7000`).
+    Other {
+        /// Upper 16-bit place code.
+        place: u16,
+        /// Lower 16-bit parameter code.
+        param_id: u16,
+    },
+}
+
+impl AutomationTarget {
+    /// Decodes a packed 32-bit `(place << 16) | param_id` target identifier using `0x7000` base.
+    pub const fn decode(raw: u32) -> Self {
+        Self::decode_with_base(raw, MIXER_PLACE_BASE)
+    }
+
+    /// Decodes a packed 32-bit target identifier with an explicit mixer place base (`0x2000` or `0x7000`).
+    pub const fn decode_with_base(raw: u32, mixer_place_base: u32) -> Self {
+        let place = (raw >> 16) as u16;
+        let param_id = (raw & 0xFFFF) as u16;
+        if place == 0x4000 {
+            Self::Project { param_id }
+        } else if (place as u32) >= mixer_place_base {
+            let rel = (place as u32 - mixer_place_base) as usize;
+            Self::Mixer {
+                insert: rel >> 6,
+                slot: rel & 0x3F,
+                param_id,
+            }
+        } else if place < 0x4000 {
+            Self::Channel {
+                channel: place,
+                param_id,
+            }
+        } else {
+            Self::Other { place, param_id }
+        }
+    }
+}
 
 /// Curve interpolation mode stored per automation point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,13 +144,15 @@ pub struct AutomationClip {
     pub declared_points: Option<u32>,
     /// Decoded automation points.
     pub points: Vec<AutomationPoint>,
+    /// Target parameter IDs driven by this automation clip (resolved from `eid 227` links).
+    pub raw_targets: Vec<u32>,
+    /// Decoded semantic targets driven by this automation clip.
+    pub targets: Vec<AutomationTarget>,
     /// Full raw `eid 234` payload preserved verbatim.
     pub raw_data: Arc<[u8]>,
 }
 
 /// Parses an `eid 234` (`AutomationData`) payload into header metadata and 24-byte `AutomationPoint`s.
-///
-/// Returns `(declared_points, points, remainder_bytes)`.
 pub fn parse_automation_data(
     bytes: &[u8],
     max_records: usize,
@@ -129,16 +196,80 @@ pub fn parse_automation_data(
     (declared_points, points, remainder)
 }
 
-/// A remote controller / automation link record from event `226` (`RemoteControllerLink`).
+/// Kind of parameter link stored in event `227` (`AutomationLink`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LinkKind {
+    /// Automation clip driving a parameter (`flags_and_output & 0x8000 == 0`).
+    AutomationClip,
+    /// Internal controller plugin output driving a parameter (`flags_and_output & 0x8000 != 0`).
+    InternalController,
+}
+
+/// An automation clip link or internal controller link (`eid 227` + optional `eid 230` formula).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AutomationLink {
+    /// Raw 20-byte (or variant) link payload preserved verbatim.
+    pub raw: Arc<[u8]>,
+    /// Link category (`AutomationClip` vs `InternalController`).
+    pub kind: LinkKind,
+    /// Controller output index (`bytes[0..2] & 0x7FFF`).
+    pub output_index: u16,
+    /// Source channel index (for `AutomationClip`) or controller place (`bytes[2..4]`).
+    pub source_id: u16,
+    /// Raw 32-bit target parameter identifier (`bytes[8..12]`).
+    pub raw_target: u32,
+    /// Decoded target parameter location.
+    pub target: AutomationTarget,
+    /// Link smoothing flag (`bytes[12] & 0x02 != 0`).
+    pub smoothing: bool,
+    /// Optional mapping formula text (`eid 230`, e.g., `"1-Input"`).
+    pub formula: Option<String>,
+}
+
+impl AutomationLink {
+    /// Parses an `eid 227` (`AutomationLink`) payload.
+    pub fn from_arc(raw: Arc<[u8]>) -> Option<Self> {
+        if raw.len() < 16 {
+            return None;
+        }
+        let first = u16::from_le_bytes([raw[0], raw[1]]);
+        let kind = if (first & 0x8000) != 0 {
+            LinkKind::InternalController
+        } else {
+            LinkKind::AutomationClip
+        };
+        let output_index = first & 0x7FFF;
+        let source_id = u16::from_le_bytes([raw[2], raw[3]]);
+        let raw_target = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+        let smoothing = (raw[12] & 0x02) != 0;
+
+        Some(Self {
+            raw,
+            kind,
+            output_index,
+            source_id,
+            raw_target,
+            target: AutomationTarget::decode(raw_target),
+            smoothing,
+            formula: None,
+        })
+    }
+}
+
+/// A remote MIDI controller link record from event `226` (`RemoteControllerLink`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RemoteControllerLink {
     /// Raw 20-byte (or variant) link payload preserved verbatim.
     pub raw: Arc<[u8]>,
-    /// Source controller / automation channel reference (first `u32`).
+    /// Source controller / MIDI reference (`bytes[0..4]`).
     pub source_id: Option<u32>,
     /// Target parameter ID (`bytes[8..12]`).
     pub parameter_id: Option<u32>,
+    /// Decoded target parameter, when `parameter_id` is present.
+    pub target: Option<AutomationTarget>,
     /// Target destination flags (`bytes[12..16]`).
     pub destination: Option<u32>,
 }
@@ -150,30 +281,34 @@ impl RemoteControllerLink {
             (raw.len() >= 4).then(|| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]));
         let parameter_id =
             (raw.len() >= 12).then(|| u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]));
+        let target = parameter_id.map(AutomationTarget::decode);
         let destination =
             (raw.len() >= 16).then(|| u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]));
         Self {
             raw,
             source_id,
             parameter_id,
+            target,
             destination,
         }
     }
 }
 
-/// A 12-byte entry from event `225` (`InitControlValues`).
+/// A 12-byte entry from event `216` (`InitControlValues`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InitControlEntry {
-    /// Target parameter / control identifier.
+    /// Reserved / head word (`bytes[0..4]`).
+    pub head: u32,
+    /// Raw 32-bit target parameter identifier (`bytes[4..8]`).
     pub control_id: u32,
-    /// Raw initial value.
+    /// Decoded target parameter location.
+    pub target: AutomationTarget,
+    /// Raw initial value (`bytes[8..12]`).
     pub raw_value: i32,
-    /// Auxiliary flags / channel / insert selector.
-    pub target: u32,
 }
 
-/// Parses 12-byte entries from `eid 225` (`InitControlValues`).
+/// Parses 12-byte entries from `eid 216` (`InitControlValues`).
 pub fn parse_init_controls(bytes: &[u8], max_records: usize) -> (Vec<InitControlEntry>, usize) {
     const REC: usize = 12;
     let total = bytes.len() / REC;
@@ -182,19 +317,20 @@ pub fn parse_init_controls(bytes: &[u8], max_records: usize) -> (Vec<InitControl
     let mut out = Vec::with_capacity(count);
     let mut reader = BinaryReader::new(&bytes[..count * REC]);
     while !reader.is_eof() {
+        let Ok(head) = reader.read_u32_le("init control head") else {
+            break;
+        };
         let Ok(control_id) = reader.read_u32_le("init control id") else {
             break;
         };
         let Ok(raw_value) = reader.read_i32_le("init control value") else {
             break;
         };
-        let Ok(target) = reader.read_u32_le("init control target") else {
-            break;
-        };
         out.push(InitControlEntry {
+            head,
             control_id,
+            target: AutomationTarget::decode(control_id),
             raw_value,
-            target,
         });
     }
     (out, remainder)
@@ -205,19 +341,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_automation_points() {
+    fn parses_automation_points_and_targets() {
         let mut buf = vec![0u8; AUTOMATION_HEADER_BYTES];
         buf[13..17].copy_from_slice(&2u32.to_le_bytes());
-        // point 0
         buf.extend_from_slice(&0.0f64.to_le_bytes());
         buf.extend_from_slice(&0.25f64.to_le_bytes());
         buf.extend_from_slice(&0.0f32.to_le_bytes());
-        buf.extend_from_slice(&2u32.to_le_bytes()); // Hold
-                                                    // point 1
+        buf.extend_from_slice(&2u32.to_le_bytes());
         buf.extend_from_slice(&4.0f64.to_le_bytes());
         buf.extend_from_slice(&0.75f64.to_le_bytes());
         buf.extend_from_slice(&0.5f32.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes()); // SingleCurve
+        buf.extend_from_slice(&0u32.to_le_bytes());
 
         let (decl, pts, rem) = parse_automation_data(&buf, 100);
         assert_eq!(decl, Some(2));
@@ -225,5 +359,21 @@ mod tests {
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0].mode, AutomationCurveMode::Hold);
         assert!((pts[1].value - 0.75).abs() < 1e-9);
+
+        assert_eq!(
+            AutomationTarget::decode(0x0004_0011),
+            AutomationTarget::Channel {
+                channel: 4,
+                param_id: 0x0011
+            }
+        );
+        assert_eq!(
+            AutomationTarget::decode(0x7042_1f01),
+            AutomationTarget::Mixer {
+                insert: 1,
+                slot: 2,
+                param_id: 0x1f01
+            }
+        );
     }
 }

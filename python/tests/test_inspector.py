@@ -30,12 +30,15 @@ def build_synthetic_flp(version: str = "26.1.7.5654", tempo_millis: int = 128000
     events.append(156)
     events.extend(struct.pack("<I", tempo_millis))
 
-    # 64: NewChannel 0 + 203 ObjectName "Kick" (UTF-16LE)
+    # 64: NewChannel 0 + 203 ObjectName "Kick" (UTF-16LE) + 219 ChannelLevels
     events.append(64)
     events.extend(struct.pack("<H", 0))
     name_u16 = "Kick\x00".encode("utf-16le")
     events.extend([203, len(name_u16)])
     events.extend(name_u16)
+    levels = struct.pack("<iiiiii", 6400, 9600, 0, 256, 0, 0)
+    events.extend([219, len(levels)])
+    events.extend(levels)
 
     # 65: NewPattern 1 + 224 Note (24 bytes)
     events.append(65)

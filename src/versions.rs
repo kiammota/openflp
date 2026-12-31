@@ -184,6 +184,8 @@ pub struct FormatProfile {
     pub default_playlist_tracks: usize,
     /// Number of mixer effect slots per insert (`10` historically, up to `25` dynamic in 2026.2+).
     pub max_mixer_slots: usize,
+    /// Mixer place base in `eid 225`/`227`/`216` (`0x2000` in `< 24.2`, `0x7000` in `>= 24.2`).
+    pub mixer_place_base: u32,
 }
 
 impl FormatProfile {
@@ -249,6 +251,11 @@ impl FormatProfile {
 
         let default_playlist_tracks = if triplet >= (12, 9, 0) { 500 } else { 199 };
         let max_mixer_slots = if triplet >= (26, 2, 0) { 25 } else { 10 };
+        let mixer_place_base = if triplet >= (24, 2, 0) {
+            0x7000
+        } else {
+            0x2000
+        };
 
         Self {
             string_encoding,
@@ -259,6 +266,7 @@ impl FormatProfile {
             mixer_routing_layout,
             default_playlist_tracks,
             max_mixer_slots,
+            mixer_place_base,
         }
     }
 
@@ -273,6 +281,7 @@ impl FormatProfile {
             mixer_routing_layout: MixerRoutingLayout::DynamicTrimmed,
             default_playlist_tracks: 500,
             max_mixer_slots: 10,
+            mixer_place_base: 0x7000,
         }
     }
 }

@@ -81,6 +81,15 @@ def compare_with_rust(flp_path: str | Path, repo_root: str | Path) -> dict[str, 
         mismatches.append(
             f"pattern count mismatch: py={len(py_summary['patterns'])} rust={len(rust_summary['patterns'])}"
         )
+    rust_pl_items = sum(a["item_count"] for a in rust_summary["arrangements"])
+    if py_summary["playlist_item_count"] != rust_pl_items:
+        mismatches.append(
+            f"playlist item count mismatch: py={py_summary['playlist_item_count']} rust={rust_pl_items}"
+        )
+    for py_ch, ru_ch in zip(py_summary["channels"], rust_summary["channels"]):
+        if py_ch["volume"] is not None and ru_ch["volume"] is not None:
+            if abs(py_ch["volume"] - ru_ch["volume"]) > 1e-3:
+                mismatches.append(f"channel {py_ch['index']} volume mismatch")
     if py_summary["raw_event_count"] != rust_summary["raw_event_count"]:
         mismatches.append(
             f"raw_event_count mismatch: py={py_summary['raw_event_count']} rust={rust_summary['raw_event_count']}"

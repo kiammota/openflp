@@ -68,6 +68,8 @@ class FlpInspection:
         channels: list[dict[str, Any]] = []
         patterns: list[dict[str, Any]] = []
         mixer_inserts = 0
+        mixer_volumes: dict[int, float] = {}
+        playlist_item_count = 0
 
         cur_ch: dict[str, Any] | None = None
         cur_pat: dict[str, Any] | None = None
@@ -84,7 +86,14 @@ class FlpInspection:
             elif eid == 18 and not in_mixer and cur_ch is None and cur_pat is None:
                 ts_den = ev.as_int() or 4
             elif eid == 64:
-                cur_ch = {"index": ev.as_int(), "name": "", "plugin": "", "mixer_track": None}
+                cur_ch = {
+                    "index": ev.as_int(),
+                    "name": "",
+                    "plugin": "",
+                    "mixer_track": None,
+                    "volume": None,
+                    "pan": None,
+                }
                 channels.append(cur_ch)
                 cur_pat = None
             elif eid == 65:
@@ -103,10 +112,25 @@ class FlpInspection:
                 cur_ch["plugin"] = decode_text(ev.payload, self.string_encoding)
             elif eid == 104 and cur_ch is not None and not in_mixer:
                 cur_ch["mixer_track"] = ev.as_int()
+            elif eid == 219 and cur_ch is not None and not in_mixer and len(ev.payload) >= 12:
+                pan_i, vol_i, _pitch_i = struct.unpack_from("<iii", ev.payload, 0)
+                cur_ch["pan"] = (pan_i - 6400) / 6400.0
+                cur_ch["volume"] = vol_i / 12800.0
             elif eid == 193 and cur_pat is not None:
                 cur_pat["name"] = decode_text(ev.payload, self.string_encoding)
             elif eid == 224 and cur_pat is not None:
                 cur_pat["note_count"] += len(ev.payload) // 24
+            elif eid == 233:
+                t3 = self.version_tuple[:3] if self.version_tuple else (26, 1, 0)
+                rec = 88 if t3 >= (26, 0, 0) else (80 if t3 >= (24, 2, 0) else (60 if t3 >= (20, 99, 0) else 32))
+                playlist_item_count += len(ev.payload) // rec
+            elif eid == 225:
+                for off in range(0, len(ev.payload) - 11, 12):
+                    _head, target, val = struct.unpack_from("<IIi", ev.payload, off)
+                    place = target >> 16
+                    param = target & 0xFFFF
+                    if place >= 0x7000 and param == 0x1FC0:
+                        mixer_volumes[(place - 0x7000) >> 6] = val / 12800.0
 
         return {
             "ppq": self.header.ppq,
@@ -117,7 +141,9 @@ class FlpInspection:
             "time_signature": [ts_num, ts_den],
             "channels": channels,
             "patterns": patterns,
+            "playlist_item_count": playlist_item_count,
             "mixer_insert_count": mixer_inserts,
+            "mixer_volumes": mixer_volumes,
             "raw_event_count": len(self.events),
         }
 

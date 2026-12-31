@@ -40,9 +40,13 @@ pub mod samples;
 pub mod versions;
 
 pub use automation::{
-    AutomationClip, AutomationCurveMode, AutomationPoint, InitControlEntry, RemoteControllerLink,
+    AutomationClip, AutomationCurveMode, AutomationLink, AutomationPoint, AutomationTarget,
+    InitControlEntry, LinkKind, RemoteControllerLink,
 };
-pub use channels::{Channel, ChannelType, RgbColor};
+pub use channels::{
+    Channel, ChannelAdjust, ChannelEcho, ChannelEnvelope, ChannelPolyphony, ChannelTracking,
+    ChannelType, RgbColor,
+};
 pub use container::{FlHeader, FlpContainer, ParseLimits};
 pub use diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext, Severity};
 pub use error::{OpenFlpError, Result};
@@ -50,12 +54,15 @@ pub use events::{
     parse_event_stream, EventIter, EventKind, EventPayload, KnownEvent, ParsedEventStream,
     RawEvent, RawEventRef,
 };
-pub use mixer::{Mixer, MixerInsert, MixerSlot};
+pub use mixer::{Mixer, MixerInsert, MixerParamRecord, MixerSend, MixerSlot};
 pub use patterns::{Note, Pattern, PatternControllerEvent};
-pub use playlist::{Arrangement, PlaylistClipKind, PlaylistItem, PlaylistTrack};
+pub use playlist::{
+    Arrangement, PlaylistClipKind, PlaylistItem, PlaylistTrack, PlaylistView, TimeMarker,
+    TimeMarkerAction,
+};
 pub use plugins::{FruityWrapperInfo, PluginKind, PluginState};
 pub use project::{
-    ParseOptions, Project, ProjectInfo, TimeMarker, TimeMarkerAction, TimeSignature, UnknownEvent,
+    ParseOptions, Project, ProjectInfo, ScaleHighlight, TimeSignature, UnknownEvent,
 };
 pub use reader::{BinaryReader, StringEncoding};
 pub use samples::{PathMacro, SampleReference};
