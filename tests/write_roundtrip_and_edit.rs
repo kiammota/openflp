@@ -825,3 +825,117 @@ fn fl10_uses_eid66_99_tracks_22b_tracks_and_eid212_mixer_slots() {
     assert_eq!(re2.mixer.inserts[1].slots[0].index, 2);
     assert_eq!(re2.mixer.inserts[1].slots[0].plugin.name, "Maximus");
 }
+
+#[test]
+fn parses_and_edits_post_slot_98_mixer_slots_eid53_grouped_clips_and_playlist_view() {
+    use openflp::mixer::MixerSlot;
+    use openflp::playlist::{parse_playlist_items, PlaylistView};
+    use openflp::plugins::PluginState;
+    use openflp::versions::PlaylistItemLayout;
+
+    // 1. Real FL 12.5-26.2 post-slot eid 98 layout (`201 -> 212 -> 213 -> 98`)
+    let mut p = Project::new_for_version(openflp::FlVersion::parse("26.2.3.5893").unwrap());
+    let mut s0 = MixerSlot::new(0);
+    s0.plugin = PluginState::from_raw(
+        Some("Fruity Parametric EQ 2".into()),
+        Some(Arc::from(&[1u8, 2][..])),
+    );
+    s0.set_mix(0.45);
+    let mut s9 = MixerSlot::new(9);
+    s9.plugin = PluginState::from_raw(Some("Fruity Limiter".into()), None);
+    let mut s11 = MixerSlot::new(11);
+    s11.plugin = PluginState::from_raw(Some("Maximus".into()), None);
+    p.mixer.inserts[0].slots.push(s0);
+    p.mixer.inserts[0].slots.push(s9);
+    p.mixer.inserts[0].slots.push(s11);
+
+    let raw = p.to_bytes().unwrap();
+    let parsed = Project::from_bytes(&raw).unwrap();
+
+    // Verify eid 53 slot count = 12 and post-slot eid 98 order (201 before 98)
+    let f236 = parsed
+        .raw_events()
+        .iter()
+        .position(|e| e.id == 236)
+        .unwrap();
+    assert!(parsed.raw_events()[f236..]
+        .iter()
+        .any(|e| e.id == 53 && e.payload.as_u32() == Some(12)));
+    let pos_201 = parsed.raw_events()[f236..]
+        .iter()
+        .position(|e| e.id == 201)
+        .unwrap();
+    let pos_98 = parsed.raw_events()[f236..]
+        .iter()
+        .position(|e| e.id == 98)
+        .unwrap();
+    assert!(
+        pos_201 < pos_98,
+        "slot 0 PluginName must precede its closing eid 98"
+    );
+
+    let pop0: Vec<_> = parsed.mixer.inserts[0]
+        .populated_slots()
+        .map(|s| (s.index, s.plugin.name.as_str(), s.mix))
+        .collect();
+    assert_eq!(
+        pop0,
+        vec![
+            (0, "Fruity Parametric EQ 2", Some(0.45)),
+            (9, "Fruity Limiter", None),
+            (11, "Maximus", None),
+        ]
+    );
+
+    // Edit empty slot 1 on a post-slot-98 insert -> must place 201 BEFORE closing 98(1)
+    let mut edited = parsed.clone();
+    let slot1 = edited.mixer.inserts[0]
+        .slots
+        .iter_mut()
+        .find(|s| s.index == 1)
+        .unwrap();
+    slot1.plugin = PluginState::from_raw(Some("Edison".to_string()), None);
+    let edited_bytes = edited.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&edited_bytes).unwrap();
+    let slot1_after = reparsed.mixer.inserts[0]
+        .slots
+        .iter()
+        .find(|s| s.index == 1)
+        .unwrap();
+    assert_eq!(slot1_after.plugin.name, "Edison");
+
+    // 2. FL 12.1.0 stacked/grouped eid 233 track field (`raw_track = (group << 16) | (199 - track)`)
+    let mut rec = vec![0u8; 32];
+    rec[0..4].copy_from_slice(&9609i32.to_le_bytes());
+    rec[4..6].copy_from_slice(&0x5000u16.to_le_bytes());
+    rec[6..8].copy_from_slice(&15u16.to_le_bytes());
+    rec[8..12].copy_from_slice(&36u32.to_le_bytes());
+    let packed_track = (10i32 << 16) | (199 - 12);
+    rec[12..16].copy_from_slice(&packed_track.to_le_bytes());
+    rec[18..20].copy_from_slice(&0x0040u16.to_le_bytes());
+    let (items, rem, trunc) = parse_playlist_items(&rec, PlaylistItemLayout::V32, 199, 100);
+    assert_eq!((rem, trunc), (0, false));
+    assert_eq!(items[0].track_index, Some(12));
+    let mut re_encoded = Vec::new();
+    items[0]
+        .encode_into(PlaylistItemLayout::V32, 199, &mut re_encoded)
+        .unwrap();
+    assert_eq!(&re_encoded[12..16], &packed_track.to_le_bytes());
+
+    // 3. PlaylistView (`eid 242`) zoom_x stored at f64 bytes[12..20]
+    let mut pv_raw = vec![0u8; 28];
+    pv_raw[12..20].copy_from_slice(&8.0f64.to_le_bytes());
+    let pv = PlaylistView::from_arc(Arc::from(pv_raw));
+    assert_eq!(pv.zoom_x, Some(8.0));
+
+    // 4. Fl11 & Fl12.1 both omit eid 98 in legacy_mixer_slots
+    assert!(openflp::FlVersion::parse("11.1.0")
+        .unwrap()
+        .uses_legacy_mixer_slots());
+    assert!(openflp::FlVersion::parse("12.1.0")
+        .unwrap()
+        .uses_legacy_mixer_slots());
+    assert!(!openflp::FlVersion::parse("12.5.1")
+        .unwrap()
+        .uses_legacy_mixer_slots());
+}
