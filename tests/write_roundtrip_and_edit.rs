@@ -627,3 +627,74 @@ fn repeated_overwrite_with_allow_overwrite_leaves_no_temp_files() {
     assert_eq!(entries, vec!["project.flp".to_string()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unsupported_direct_mutations_and_reordered_channel_with_plugins_behave_safely() {
+    use openflp::automation::{InitControlEntry, RemoteControllerLink};
+    use openflp::versions::FormatProfile;
+
+    let mut p = Project::new();
+    let _ = p.add_sampler_channel("A", Some("a.wav".into()));
+    let _ = p.add_sampler_channel("B", Some("b.wav".into()));
+    let raw = p.to_bytes().unwrap();
+    let baseline_parsed = Project::from_bytes(&raw).unwrap();
+
+    // Reordering channels preserves plugin/wrapper validation by channel index rather than vec slot.
+    let mut reordered = baseline_parsed.clone();
+    reordered.channels.swap(0, 1);
+    let swapped_bytes = reordered.to_bytes().unwrap();
+    let reparsed_swapped = Project::from_bytes(&swapped_bytes).unwrap();
+    assert_eq!(reparsed_swapped.channels[0].name, "B");
+    assert_eq!(reparsed_swapped.channels[1].name, "A");
+
+    // Mutating derived/read-only collections must fail explicitly with UnsupportedWrite.
+    let mut bad_remote = baseline_parsed.clone();
+    bad_remote.remote_links.push(RemoteControllerLink {
+        raw: Arc::from(vec![0u8; 20]),
+        source_id: Some(0),
+        parameter_id: Some(0x2000_0000),
+        target: Some(openflp::automation::AutomationTarget::Project { param_id: 0 }),
+        destination: Some(0),
+    });
+    assert!(matches!(
+        bad_remote.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+
+    let mut bad_init = baseline_parsed.clone();
+    bad_init.init_controls.push(InitControlEntry {
+        head: 0,
+        control_id: 0x4000_0000,
+        target: openflp::automation::AutomationTarget::Project { param_id: 0 },
+        raw_value: 0,
+    });
+    assert!(matches!(
+        bad_init.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+
+    let mut bad_profile = baseline_parsed;
+    bad_profile.profile = FormatProfile::for_series(VersionSeries::Fl10);
+    assert!(matches!(
+        bad_profile.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+}
+
+#[test]
+fn placing_playlist_clip_on_new_project_enables_song_mode_and_can_be_toggled() {
+    let mut p = Project::new();
+    assert!(!p.info.loop_active);
+    let ch = p.add_sampler_channel("Kick", None);
+    let pat = p.add_pattern("Pat");
+    p.add_note(pat, Note::new(ch, 60, 0, 48)).unwrap();
+    p.add_playlist_pattern_clip(0, pat, 384, 192, 1).unwrap();
+    assert!(p.info.loop_active);
+
+    let song_bytes = p.to_bytes().unwrap();
+    assert!(Project::from_bytes(&song_bytes).unwrap().info.loop_active);
+
+    p.set_song_mode(false);
+    let pat_bytes = p.to_bytes().unwrap();
+    assert!(!Project::from_bytes(&pat_bytes).unwrap().info.loop_active);
+}
