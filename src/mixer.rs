@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use crate::channels::RgbColor;
+use crate::error::{OpenFlpError, Result};
 use crate::plugins::PluginState;
 use crate::reader::BinaryReader;
+use crate::versions::MixerRoutingLayout;
 
 /// Place encoding base for mixer inserts and slots (`0x7000 + insert * 64 + slot`).
 pub const MIXER_PLACE_BASE: u32 = 0x7000;
@@ -46,7 +48,8 @@ pub struct MixerSlot {
 }
 
 impl MixerSlot {
-    pub(crate) fn new(index: u16) -> Self {
+    /// Creates an empty mixer effect slot at 0-based `index`.
+    pub fn new(index: u16) -> Self {
         Self {
             index,
             name: None,
@@ -57,6 +60,13 @@ impl MixerSlot {
             mix: None,
             plugin: PluginState::from_raw(None, None),
         }
+    }
+
+    /// Sets normalized wet/dry mix (`0.0..=1.0`) and keeps `mix_raw` synchronized.
+    pub fn set_mix(&mut self, mix: f32) {
+        let clamped = mix.clamp(0.0, 1.0);
+        self.mix = Some(clamped);
+        self.mix_raw = Some((clamped * 12800.0).round() as i32);
     }
 
     /// Returns `true` if a plugin is loaded in this slot.
@@ -126,7 +136,8 @@ pub struct MixerInsert {
 }
 
 impl MixerInsert {
-    pub(crate) fn new(index: usize) -> Self {
+    /// Creates a new empty mixer insert at `index` (`0` = Master).
+    pub fn new(index: usize) -> Self {
         Self {
             index,
             name: None,
@@ -156,6 +167,27 @@ impl MixerInsert {
             eq_bandwidths_raw: [None; 3],
             sends: Vec::new(),
         }
+    }
+
+    /// Sets normalized insert fader volume (`0.0..=2.0`, `1.0` = `12800`) and syncs `volume_raw`.
+    pub fn set_volume(&mut self, volume: f32) {
+        let clamped = volume.clamp(0.0, 2.0);
+        self.volume = Some(clamped);
+        self.volume_raw = Some((clamped * 12800.0).round() as i32);
+    }
+
+    /// Sets normalized insert pan (`-1.0..=1.0`) and syncs `pan_raw`.
+    pub fn set_pan(&mut self, pan: f32) {
+        let clamped = pan.clamp(-1.0, 1.0);
+        self.pan = Some(clamped);
+        self.pan_raw = Some((clamped * 6400.0).round() as i32);
+    }
+
+    /// Sets normalized stereo separation (`-1.0..=1.0`) and syncs `stereo_separation_raw`.
+    pub fn set_stereo_separation(&mut self, sep: f32) {
+        let clamped = sep.clamp(-1.0, 1.0);
+        self.stereo_separation = Some(clamped);
+        self.stereo_separation_raw = Some((clamped * 64.0).round() as i32);
     }
 
     /// Returns `true` if the insert FX chain is enabled (`param_flags & 0x04 != 0`).
@@ -434,6 +466,113 @@ pub(crate) fn parse_mixer_latency(bytes: &[u8], pre_12_8: bool) -> (Option<f32>,
     } else {
         (None, None)
     }
+}
+
+/// Encodes `MixerInsertParams` (`eid 236`) across `5`, `8`, and `12` byte layouts.
+pub fn encode_mixer_insert_params(ins: &MixerInsert, size: usize, pre_12_8: bool) -> Vec<u8> {
+    let target_len = match size {
+        0..=5 => 5,
+        6..=8 => 8,
+        _ => 12,
+    };
+    let mut out = if let Some(raw) = &ins.raw_params {
+        let mut buf = vec![0u8; target_len];
+        let copy = raw.len().min(target_len);
+        buf[..copy].copy_from_slice(&raw[..copy]);
+        buf
+    } else {
+        let mut buf = vec![0u8; target_len];
+        if target_len >= 8 {
+            buf[4..8].copy_from_slice(&0x4Cu32.to_le_bytes());
+        } else {
+            buf[4] = 0x4C;
+        }
+        buf
+    };
+
+    if target_len >= 8 {
+        if let Some(flags) = ins.param_flags {
+            out[4..8].copy_from_slice(&flags.to_le_bytes());
+        }
+    } else if let Some(flags) = ins.param_flags {
+        out[4] = flags as u8;
+    }
+
+    if target_len >= 12 {
+        if let Some(v) = ins.latency_out_ms {
+            out[0..4].copy_from_slice(&v.to_le_bytes());
+        }
+        if let Some(v) = ins.latency_in_ms {
+            out[8..12].copy_from_slice(&v.to_le_bytes());
+        }
+    } else if target_len >= 8 && !pre_12_8 {
+        if let Some(v) = ins.latency_out_ms {
+            out[0..4].copy_from_slice(&v.to_le_bytes());
+        }
+    } else if let (Some(lat_out), Some(lat_in)) = (ins.latency_out_ms, ins.latency_in_ms) {
+        if lat_out != 0.0 {
+            out[0..4].copy_from_slice(&(-lat_out).to_le_bytes());
+        } else if lat_in != 0.0 {
+            out[0..4].copy_from_slice(&(-lat_in).to_le_bytes());
+        }
+    }
+
+    out
+}
+
+/// Encodes active mixer routing targets into an `eid 235` (`MixerRouting`) byte slice.
+pub fn encode_mixer_routing(routed_to: &[usize], layout: MixerRoutingLayout) -> Result<Vec<u8>> {
+    match layout {
+        MixerRoutingLayout::Fixed105 => {
+            let mut out = vec![0u8; 105];
+            for &t in routed_to {
+                if t >= 105 {
+                    return Err(OpenFlpError::UnsupportedWrite {
+                        feature: "MixerInsert::routed_to >= 105",
+                        reason: "FL 10-12.5 Fixed105 routing only supports inserts 0..104"
+                            .to_string(),
+                    });
+                }
+                out[t] = 1;
+            }
+            Ok(out)
+        }
+        MixerRoutingLayout::Fixed127 => {
+            let mut out = vec![0u8; 127];
+            for &t in routed_to {
+                if t >= 127 {
+                    return Err(OpenFlpError::UnsupportedWrite {
+                        feature: "MixerInsert::routed_to >= 127",
+                        reason: "FL 12.9-24.1 Fixed127 routing only supports inserts 0..126"
+                            .to_string(),
+                    });
+                }
+                out[t] = 1;
+            }
+            Ok(out)
+        }
+        MixerRoutingLayout::DynamicTrimmed => {
+            let Some(&max_target) = routed_to.iter().max() else {
+                return Ok(Vec::new());
+            };
+            let mut out = vec![0u8; max_target + 1];
+            for &t in routed_to {
+                out[t] = 1;
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Encodes all 12-byte [`MixerParamRecord`] entries to a serialized `eid 225` payload.
+pub fn encode_mixer_param_records(records: &[MixerParamRecord]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(records.len() * 12);
+    for rec in records {
+        out.extend_from_slice(&rec.head.to_le_bytes());
+        out.extend_from_slice(&rec.target.to_le_bytes());
+        out.extend_from_slice(&rec.value.to_le_bytes());
+    }
+    out
 }
 
 #[cfg(test)]

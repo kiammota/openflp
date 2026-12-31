@@ -72,6 +72,23 @@ impl AutomationTarget {
             Self::Other { place, param_id }
         }
     }
+
+    /// Encodes this target into a packed 32-bit `(place << 16) | param_id` identifier.
+    pub const fn encode_with_base(&self, mixer_place_base: u32) -> u32 {
+        match *self {
+            Self::Project { param_id } => (0x4000u32 << 16) | (param_id as u32),
+            Self::Mixer {
+                insert,
+                slot,
+                param_id,
+            } => {
+                let place = mixer_place_base + ((insert as u32) << 6) + (slot as u32 & 0x3F);
+                (place << 16) | (param_id as u32)
+            }
+            Self::Channel { channel, param_id } => ((channel as u32) << 16) | (param_id as u32),
+            Self::Other { place, param_id } => ((place as u32) << 16) | (param_id as u32),
+        }
+    }
 }
 
 /// Curve interpolation mode stored per automation point.
@@ -114,6 +131,22 @@ impl AutomationCurveMode {
             7 => Self::HalfSine,
             8 => Self::Smooth,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// Converts this mode back into its raw FL Studio 32-bit code.
+    pub const fn to_u32(self) -> u32 {
+        match self {
+            Self::SingleCurve => 0,
+            Self::DoubleCurve => 1,
+            Self::Hold => 2,
+            Self::Stairs => 3,
+            Self::SmoothStairs => 4,
+            Self::Pulse => 5,
+            Self::Wave => 6,
+            Self::HalfSine => 7,
+            Self::Smooth => 8,
+            Self::Unknown(raw) => raw,
         }
     }
 }
@@ -262,6 +295,117 @@ pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<Automati
     })
 }
 
+/// Verified FL Studio 112-byte default envelope/LFO trailer for `eid 234` (`AutomationData`).
+pub const DEFAULT_LFO_TAIL_112: [u8; 112] = [
+    0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x80, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfb, 0xb2, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+impl AutomationClip {
+    /// Creates an `AutomationClip` with explicit curve points for `channel_index`.
+    pub fn new(channel_index: u16, points: Vec<AutomationPoint>) -> Self {
+        let mut clip = Self {
+            channel_index,
+            name: String::new(),
+            declared_points: Some(points.len() as u32),
+            points,
+            lfo: None,
+            raw_targets: Vec::new(),
+            targets: Vec::new(),
+            raw_data: Arc::from(Vec::new()),
+        };
+        clip.raw_data = Arc::from(clip.to_bytes());
+        clip
+    }
+
+    /// Serializes `eid 234` (`AutomationData`), preserving trailing envelope/LFO bytes from `raw_data` when available.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut header = [0u8; AUTOMATION_HEADER_BYTES];
+        if self.raw_data.len() >= AUTOMATION_HEADER_BYTES {
+            header.copy_from_slice(&self.raw_data[..AUTOMATION_HEADER_BYTES]);
+        } else {
+            header[0..4].copy_from_slice(&1u32.to_le_bytes());
+            header[4..8].copy_from_slice(&64i32.to_le_bytes());
+            header[8] = 0;
+            header[9..13].copy_from_slice(&4u32.to_le_bytes());
+            header[13..17].copy_from_slice(&3u32.to_le_bytes());
+        }
+        let point_count = self.points.len() as u32;
+        header[17..21].copy_from_slice(&point_count.to_le_bytes());
+
+        // Determine trailing LFO/envelope block from raw_data if available, else canonical 112B default.
+        let existing_count = if self.raw_data.len() >= AUTOMATION_HEADER_BYTES {
+            u32::from_le_bytes([
+                self.raw_data[17],
+                self.raw_data[18],
+                self.raw_data[19],
+                self.raw_data[20],
+            ]) as usize
+        } else {
+            0
+        };
+        let old_body_end = AUTOMATION_HEADER_BYTES
+            .saturating_add(existing_count.saturating_mul(AUTOMATION_POINT_BYTES));
+        let mut tail = if self.raw_data.len() > old_body_end {
+            self.raw_data[old_body_end..].to_vec()
+        } else {
+            DEFAULT_LFO_TAIL_112.to_vec()
+        };
+
+        if let Some(lfo) = self.lfo {
+            header[4..8].copy_from_slice(&lfo.amount.to_le_bytes());
+            header[8] = lfo.mode;
+            if tail.len() >= 12 {
+                let env_count = u32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]);
+                if env_count != u32::MAX {
+                    if let Some(off) = 12usize
+                        .checked_add((env_count as usize).saturating_mul(AUTOMATION_POINT_BYTES))
+                    {
+                        if tail.len() >= off + 40 {
+                            tail[off] = lfo.flags;
+                            tail[off + 4..off + 8].copy_from_slice(&lfo.switch.to_le_bytes());
+                            tail[off + 20..off + 24].copy_from_slice(&lfo.speed.to_le_bytes());
+                            tail[off + 24..off + 28].copy_from_slice(&lfo.tension.to_le_bytes());
+                            tail[off + 28..off + 32].copy_from_slice(&lfo.skew.to_le_bytes());
+                            tail[off + 32..off + 36]
+                                .copy_from_slice(&lfo.pulse_width.to_le_bytes());
+                            tail[off + 36..off + 40].copy_from_slice(&lfo.phase.to_le_bytes());
+                        }
+                    }
+                } else if tail.len() >= 112 {
+                    let off = tail.len() - 40;
+                    tail[off] = lfo.flags;
+                    tail[off + 4..off + 8].copy_from_slice(&lfo.switch.to_le_bytes());
+                    tail[off + 20..off + 24].copy_from_slice(&lfo.speed.to_le_bytes());
+                    tail[off + 24..off + 28].copy_from_slice(&lfo.tension.to_le_bytes());
+                    tail[off + 28..off + 32].copy_from_slice(&lfo.skew.to_le_bytes());
+                    tail[off + 32..off + 36].copy_from_slice(&lfo.pulse_width.to_le_bytes());
+                    tail[off + 36..off + 40].copy_from_slice(&lfo.phase.to_le_bytes());
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(
+            AUTOMATION_HEADER_BYTES + self.points.len() * AUTOMATION_POINT_BYTES + tail.len(),
+        );
+        out.extend_from_slice(&header);
+        for pt in &self.points {
+            out.extend_from_slice(&pt.position_delta.to_le_bytes());
+            out.extend_from_slice(&pt.value.to_le_bytes());
+            out.extend_from_slice(&pt.tension.to_le_bytes());
+            let mode_word = (pt.mode.to_u32() & 0x00FF_FFFF) | (u32::from(pt.flag) << 24);
+            out.extend_from_slice(&mode_word.to_le_bytes());
+        }
+        out.extend_from_slice(&tail);
+        out
+    }
+}
+
 /// Kind of parameter link stored in event `227` (`AutomationLink`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -321,6 +465,68 @@ impl AutomationLink {
             smoothing,
             formula: None,
         })
+    }
+
+    /// Creates a new `AutomationClip` link binding `source_channel` to `target`.
+    pub fn new_clip_link(
+        source_channel: u16,
+        target: AutomationTarget,
+        mixer_place_base: u32,
+        formula: Option<String>,
+    ) -> Self {
+        let raw_target = target.encode_with_base(mixer_place_base);
+        let mut link = Self {
+            raw: Arc::from(Vec::new()),
+            kind: LinkKind::AutomationClip,
+            output_index: 0,
+            source_id: source_channel,
+            raw_target,
+            target,
+            smoothing: false,
+            formula,
+        };
+        link.raw = Arc::from(link.to_bytes_with_base(mixer_place_base));
+        link
+    }
+
+    /// Serializes `eid 227` (`AutomationLink`) using `raw` as base template when present.
+    pub fn to_bytes_with_base(&self, mixer_place_base: u32) -> Vec<u8> {
+        let mut out = if self.raw.len() >= 16 {
+            self.raw.to_vec()
+        } else {
+            let mut buf = vec![0u8; 20];
+            buf[12] = 0x01;
+            buf[16..20].copy_from_slice(&469i32.to_le_bytes());
+            buf
+        };
+        let mut first = self.output_index & 0x7FFF;
+        if self.kind == LinkKind::InternalController {
+            first |= 0x8000;
+        }
+        out[0..2].copy_from_slice(&first.to_le_bytes());
+        out[2..4].copy_from_slice(&self.source_id.to_le_bytes());
+        let expected_from_target = self.target.encode_with_base(mixer_place_base);
+        let encoded_target = if self.raw.len() >= 12 {
+            // Prefer raw_target if target wasn't changed from what raw decoded, else encode target.
+            let orig_raw =
+                u32::from_le_bytes([self.raw[8], self.raw[9], self.raw[10], self.raw[11]]);
+            if self.target != AutomationTarget::decode_with_base(orig_raw, mixer_place_base) {
+                expected_from_target
+            } else if self.raw_target != orig_raw {
+                self.raw_target
+            } else {
+                orig_raw
+            }
+        } else {
+            expected_from_target
+        };
+        out[8..12].copy_from_slice(&encoded_target.to_le_bytes());
+        if self.smoothing {
+            out[12] |= 0x02;
+        } else {
+            out[12] &= !0x02;
+        }
+        out
     }
 }
 
@@ -400,6 +606,23 @@ pub fn parse_init_controls(bytes: &[u8], max_records: usize) -> (Vec<InitControl
         });
     }
     (out, remainder)
+}
+
+/// Encodes `InitControlEntry` items into 12-byte `eid 216` (`InitControlValues`) payload.
+pub fn encode_init_controls(entries: &[InitControlEntry], mixer_place_base: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(entries.len() * 12);
+    for e in entries {
+        out.extend_from_slice(&e.head.to_le_bytes());
+        let ctrl_id =
+            if e.target != AutomationTarget::decode_with_base(e.control_id, mixer_place_base) {
+                e.target.encode_with_base(mixer_place_base)
+            } else {
+                e.control_id
+            };
+        out.extend_from_slice(&ctrl_id.to_le_bytes());
+        out.extend_from_slice(&e.raw_value.to_le_bytes());
+    }
+    out
 }
 
 #[cfg(test)]

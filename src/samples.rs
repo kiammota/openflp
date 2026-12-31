@@ -50,6 +50,13 @@ impl SampleReference {
         }
     }
 
+    /// Updates `raw_path` and refreshes the detected FL Studio [`PathMacro`] prefix.
+    pub fn set_path(&mut self, path: impl Into<String>) {
+        let updated = Self::new(self.channel_index, path.into());
+        self.raw_path = updated.raw_path;
+        self.macro_prefix = updated.macro_prefix;
+    }
+
     /// Returns the file name portion of `raw_path`, handling both Windows `\` and `/` separators.
     pub fn file_name(&self) -> Option<&str> {
         let normalized = self.raw_path.rsplit(['\\', '/']).next()?;

@@ -38,6 +38,19 @@ impl ChannelType {
             other => Self::Unknown(other),
         }
     }
+
+    /// Converts `ChannelType` back into its raw event `21` byte.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Sampler => 0,
+            Self::Ts404 => 1,
+            Self::Generator => 2,
+            Self::Layer => 3,
+            Self::AudioClip => 4,
+            Self::AutomationClip => 5,
+            Self::Unknown(v) => v,
+        }
+    }
 }
 
 /// RGB color stored in FL Studio's `0x00BBGGRR` integer format (`eid 128`, `149`, `150`).
@@ -63,6 +76,12 @@ impl RgbColor {
             b: ((raw >> 16) & 0xFF) as u8,
             raw,
         }
+    }
+
+    /// Constructs an [`RgbColor`] from RGB channels using FL Studio's `0x00BBGGRR` packing.
+    pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        let raw = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
+        Self { r, g, b, raw }
     }
 }
 
@@ -102,6 +121,19 @@ impl ChannelEcho {
             mod_x: None,
         })
     }
+
+    pub(crate) fn to_bytes(&self, existing: Option<&[u8]>) -> Vec<u8> {
+        let mut out = existing
+            .filter(|b| b.len() >= 20)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| vec![0u8; 20]);
+        out[0..4].copy_from_slice(&self.feed.to_le_bytes());
+        out[4..8].copy_from_slice(&self.pan.to_le_bytes());
+        out[8..12].copy_from_slice(&self.pitch.to_le_bytes());
+        out[12..16].copy_from_slice(&self.count.to_le_bytes());
+        out[16..20].copy_from_slice(&self.time.to_le_bytes());
+        out
+    }
 }
 
 /// Channel misc level adjustments decoded from `eid 229` (`ChannelAdjust`).
@@ -130,6 +162,20 @@ impl ChannelAdjust {
             mod_x_offset: f(12) / 256.0,
             mod_y_offset: f(16) / 256.0,
         })
+    }
+
+    pub(crate) fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20);
+        let pan_i = (self.pan_offset * 6400.0).round() as i32;
+        let vol_i = (self.volume_offset * 12800.0 + 12800.0).round() as i32;
+        let mod_x_i = (self.mod_x_offset * 256.0).round() as i32;
+        let mod_y_i = (self.mod_y_offset * 256.0).round() as i32;
+        out.extend_from_slice(&pan_i.to_le_bytes());
+        out.extend_from_slice(&vol_i.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&mod_x_i.to_le_bytes());
+        out.extend_from_slice(&mod_y_i.to_le_bytes());
+        out
     }
 }
 
@@ -160,6 +206,15 @@ impl ChannelTracking {
             mod_y: i(12),
         })
     }
+
+    pub(crate) fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16);
+        out.extend_from_slice(&self.middle_value.to_le_bytes());
+        out.extend_from_slice(&self.pan.to_le_bytes());
+        out.extend_from_slice(&self.mod_x.to_le_bytes());
+        out.extend_from_slice(&self.mod_y.to_le_bytes());
+        out
+    }
 }
 
 /// Channel polyphony and cut-group settings (`eid 221` + `eid 132`).
@@ -176,6 +231,19 @@ pub struct ChannelPolyphony {
     pub cut_group: Option<u16>,
     /// Cut-by group (`eid 132` high 16 bits).
     pub cut_by: Option<u16>,
+}
+
+impl ChannelPolyphony {
+    pub(crate) fn to_bytes(self, existing: Option<&[u8]>) -> Vec<u8> {
+        let mut out = existing
+            .filter(|b| b.len() >= 9)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| vec![0u8; 9]);
+        out[0..4].copy_from_slice(&self.max_voices.to_le_bytes());
+        out[4..8].copy_from_slice(&self.slide_time.to_le_bytes());
+        out[8] = self.flags;
+        out
+    }
 }
 
 /// Decoded channel envelope/LFO tab (`eid 218`, 68 bytes), preserving original bytes.
@@ -250,7 +318,62 @@ impl ChannelEnvelope {
             raw,
         }
     }
+
+    /// Serializes this envelope tab back into a 68-byte `eid 218` payload, preserving unknown bytes in `raw`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = if self.raw.len() >= 68 {
+            self.raw.to_vec()
+        } else {
+            DEFAULT_ENVELOPE_68.to_vec()
+        };
+        let fields = [
+            self.flags,
+            if self.enabled { -1 } else { 0 },
+            self.predelay,
+            self.attack,
+            self.hold,
+            self.decay,
+            self.sustain,
+            self.release,
+            self.amount,
+            self.lfo_delay,
+            self.lfo_attack,
+            self.lfo_amount,
+            self.lfo_speed,
+            self.lfo_shape,
+            self.attack_tension,
+            self.decay_tension,
+            self.release_tension,
+        ];
+        for (idx, val) in fields.iter().enumerate() {
+            let off = idx * 4;
+            out[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        out
+    }
 }
+
+pub(crate) const DEFAULT_ENVELOPE_68: [u8; 68] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x20, 0x4e, 0x00, 0x00,
+    0x20, 0x4e, 0x00, 0x00, 0x30, 0x75, 0x00, 0x00, 0x32, 0x00, 0x00, 0x00, 0x20, 0x4e, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x20, 0x4e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xb6, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+pub(crate) const DEFAULT_CHANNEL_PARAMS_168: [u8; 168] = [
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff,
+    0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0x3f,
+    0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x04, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xa7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x3f,
+];
 
 /// Empirically confirmed structured fields inside `eid 215` (`ChannelParams`, `112B`..`168B`).
 #[derive(Debug, Clone, PartialEq)]
@@ -372,6 +495,93 @@ impl ChannelParams {
             loop_follows_reverse: b.get(156).map(|&v| v != 0),
         }
     }
+
+    /// Patches confirmed fields onto `existing` (or the canonical 168-byte default template).
+    pub fn to_bytes(&self, existing: Option<&[u8]>) -> Vec<u8> {
+        let mut out = existing
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| DEFAULT_CHANNEL_PARAMS_168.to_vec());
+
+        if let (Some(v), Some(slot)) = (self.remove_dc, out.get_mut(9)) {
+            *slot = u8::from(v);
+        }
+        if out.len() > 10 {
+            if let Some(v) = self.echo_ping_pong {
+                if v {
+                    out[10] |= 0x01;
+                } else {
+                    out[10] &= !0x01;
+                }
+            }
+            if let Some(v) = self.echo_fat {
+                if v {
+                    out[10] |= 0x02;
+                } else {
+                    out[10] &= !0x02;
+                }
+            }
+        }
+        if let (Some(v), Some(slot)) = (self.follow_main_pitch, out.get_mut(11)) {
+            *slot = u8::from(v);
+        }
+        let write_i32 = |buf: &mut [u8], o: usize, val: Option<i32>| {
+            if let (Some(v), Some(dst)) = (val, buf.get_mut(o..o + 4)) {
+                dst.copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        let write_u32 = |buf: &mut [u8], o: usize, val: Option<u32>| {
+            if let (Some(v), Some(dst)) = (val, buf.get_mut(o..o + 4)) {
+                dst.copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        write_i32(&mut out, 40, self.arp_direction);
+        write_i32(&mut out, 44, self.arp_range);
+        write_i32(&mut out, 48, self.arp_chord);
+        write_i32(&mut out, 52, self.arp_time_raw);
+        write_i32(&mut out, 56, self.arp_gate_raw);
+        if let (Some(v), Some(slot)) = (self.arp_slide, out.get_mut(60)) {
+            *slot = u8::from(v);
+        }
+        if let (Some(v), Some(slot)) = (self.add_to_key, out.get_mut(63)) {
+            *slot = u8::from(v);
+        }
+        write_i32(&mut out, 64, self.gate_raw);
+        if let Some([lo, hi]) = self.key_range {
+            write_i32(&mut out, 68, Some(lo));
+            write_i32(&mut out, 72, Some(hi));
+        }
+        write_i32(&mut out, 76, self.layer_crossfade);
+        if let (Some(v), Some(slot)) = (self.normalize, out.get_mut(80)) {
+            *slot = u8::from(v);
+        }
+        if let (Some(v), Some(slot)) = (self.reverse_polarity, out.get_mut(81)) {
+            *slot = u8::from(v);
+        }
+        if let (Some(v), Some(slot)) = (self.declick_mode, out.get_mut(83)) {
+            *slot = v;
+        }
+        write_u32(&mut out, 84, self.crossfade);
+        write_u32(&mut out, 88, self.trim_threshold);
+        write_i32(&mut out, 92, self.arp_repeat);
+        if let (Some(v), Some(dst)) = (self.stretch_time_192, out.get_mut(96..100)) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        write_i32(&mut out, 100, self.stretch_pitch_cents);
+        write_i32(&mut out, 104, self.stretch_multiplier_raw);
+        write_i32(&mut out, 108, self.stretch_mode);
+        let write_f64 = |buf: &mut [u8], o: usize, val: Option<f64>| {
+            if let (Some(v), Some(dst)) = (val, buf.get_mut(o..o + 8)) {
+                dst.copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        write_f64(&mut out, 128, self.sample_start);
+        write_f64(&mut out, 136, self.sample_length);
+        write_f64(&mut out, 144, self.sample_start_offset);
+        if let (Some(v), Some(slot)) = (self.loop_follows_reverse, out.get_mut(156)) {
+            *slot = u8::from(v);
+        }
+        out
+    }
 }
 
 /// A Channel Rack entry with decoded common properties and preserved raw blocks.
@@ -465,8 +675,8 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// Creates an empty channel entry for `index`.
-    pub(crate) fn new(index: u16) -> Self {
+    /// Creates a new empty channel entry for `index`.
+    pub fn new(index: u16) -> Self {
         Self {
             index,
             channel_type: ChannelType::Sampler,
@@ -511,6 +721,82 @@ impl Channel {
             raw_filter: None,
             raw_envelopes: Vec::new(),
         }
+    }
+
+    /// Creates a Sampler channel with canonical FL Studio defaults (`pan = 0.0`, `volume = 10000/12800`, root C5).
+    pub fn new_sampler(index: u16, name: impl Into<String>) -> Self {
+        let mut ch = Self::new(index);
+        ch.channel_type = ChannelType::Sampler;
+        ch.name = name.into();
+        ch.color = Some(RgbColor::from_fl_u32(0x006A_6664));
+        ch.mixer_track = Some(0);
+        ch.raw_pan = Some(6400);
+        ch.pan = Some(0.0);
+        ch.raw_volume = Some(10000);
+        ch.volume = Some(10000.0 / 12800.0);
+        ch.raw_pitch = Some(0);
+        ch.root_note = Some(60);
+        ch.swing_share = Some(128);
+        ch.sampler_flags = Some(3);
+        ch
+    }
+
+    /// Creates an Automation Clip channel for `index`.
+    pub fn new_automation(index: u16, name: impl Into<String>) -> Self {
+        let mut ch = Self::new_sampler(index, name);
+        ch.channel_type = ChannelType::AutomationClip;
+        ch.pan = Some(-1.0);
+        ch.raw_pan = Some(0);
+        ch.volume = Some(1.0);
+        ch.raw_volume = Some(12800);
+        ch
+    }
+
+    /// Sets normalized pan in `-1.0..=1.0` and keeps `raw_pan` synchronized.
+    pub fn set_pan(&mut self, pan: f32) {
+        let clamped = pan.clamp(-1.0, 1.0);
+        self.pan = Some(clamped);
+        self.raw_pan = Some((clamped * 6400.0 + 6400.0).round().clamp(0.0, 12800.0) as u16);
+    }
+
+    /// Sets normalized volume (`0.0..=2.0`, `1.0` = `12800`) and keeps `raw_volume` synchronized.
+    pub fn set_volume(&mut self, volume: f32) {
+        let clamped = volume.clamp(0.0, 2.0);
+        self.volume = Some(clamped);
+        self.raw_volume = Some((clamped * 12800.0).round().clamp(0.0, 25600.0) as u16);
+    }
+
+    /// Sets channel pitch offset in cents (`raw_pitch`).
+    pub fn set_pitch_cents(&mut self, cents: i16) {
+        self.raw_pitch = Some(cents);
+    }
+
+    /// Sets/replaces the attached audio sample path (`eid 196`).
+    pub fn set_sample_path(&mut self, path: impl Into<String>) {
+        self.sample = Some(SampleReference::new(self.index, path.into()));
+    }
+
+    /// Encodes `eid 219` (`ChannelLevels`) using `raw_levels` as base when available.
+    pub(crate) fn encode_levels_bytes(
+        &self,
+        pan_raw: u16,
+        vol_raw: u16,
+        pitch_raw: i16,
+    ) -> Vec<u8> {
+        let mut out = self
+            .raw_levels
+            .as_deref()
+            .filter(|b| b.len() >= 12)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| {
+                let mut v = vec![0u8; 24];
+                v[12..16].copy_from_slice(&256i32.to_le_bytes());
+                v
+            });
+        out[0..4].copy_from_slice(&i32::from(pan_raw).to_le_bytes());
+        out[4..8].copy_from_slice(&i32::from(vol_raw).to_le_bytes());
+        out[8..12].copy_from_slice(&i32::from(pitch_raw).to_le_bytes());
+        out
     }
 
     /// Returns the display name of the channel (falling back to plugin name when empty).

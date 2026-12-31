@@ -49,6 +49,24 @@ impl FlVersion {
         (self.major, self.minor, self.patch)
     }
 
+    /// Returns a canonical representative [`FlVersion`] for a supported release series.
+    pub fn for_series(series: VersionSeries) -> Option<Self> {
+        let raw = match series {
+            VersionSeries::Fl10 => "10.0.9",
+            VersionSeries::Fl11 => "11.1.1",
+            VersionSeries::Fl12 => "12.5.1",
+            VersionSeries::Fl20 => "20.8.4",
+            VersionSeries::Fl21 => "21.2.3",
+            VersionSeries::Fl2024 => "24.2.0",
+            VersionSeries::Fl2025 => "25.2.3",
+            VersionSeries::Fl2026 => "26.2.0",
+            VersionSeries::LegacyPre10 | VersionSeries::PostKnown | VersionSeries::Unknown => {
+                return None;
+            }
+        };
+        Self::parse(raw)
+    }
+
     /// Maps the numeric version onto an FL Studio era/series.
     pub const fn series(&self) -> VersionSeries {
         match self.major {
@@ -270,6 +288,11 @@ impl FormatProfile {
         }
     }
 
+    /// Resolves the canonical [`FormatProfile`] for a [`VersionSeries`].
+    pub fn for_series(series: VersionSeries) -> Self {
+        Self::for_version(FlVersion::for_series(series).as_ref())
+    }
+
     /// Fallback profile used when version event `199` is absent.
     pub const fn modern_default() -> Self {
         Self {
@@ -308,10 +331,16 @@ pub struct CompatibilityEntry {
     pub version_range: &'static str,
     /// Series classification.
     pub series: VersionSeries,
-    /// Overall container & event stream support.
+    /// Overall container & event stream read support.
     pub container_and_events: SupportLevel,
-    /// Semantic project/channel/pattern/playlist/mixer support.
+    /// Semantic project/channel/pattern/playlist/mixer read support.
     pub semantic_model: SupportLevel,
+    /// Byte-for-byte lossless re-serialization support.
+    pub lossless_roundtrip: SupportLevel,
+    /// Typed semantic field editing support.
+    pub editing: SupportLevel,
+    /// New project creation support.
+    pub creation: SupportLevel,
     /// Observed key structural traits.
     pub notes: &'static str,
 }
@@ -324,6 +353,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl10,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::PartiallyInterpreted,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "ANSI strings; 32B playlist items; 47B playlist tracks; 105x5B mixer",
         },
         CompatibilityEntry {
@@ -331,6 +363,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl11,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "ANSI strings; 32B playlist items; 47B playlist tracks; 105x5B mixer",
         },
         CompatibilityEntry {
@@ -338,6 +373,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl12,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "UTF-16LE strings; 32B playlist items; 49B playlist tracks; 105x8B mixer",
         },
         CompatibilityEntry {
@@ -345,6 +383,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl20,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "UTF-16LE; 32B playlist items; 61-66B tracks; 500 tracks; 127x12B mixer",
         },
         CompatibilityEntry {
@@ -352,6 +393,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl21,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "UTF-16LE; 60B playlist items; 66B tracks; 127x12B mixer",
         },
         CompatibilityEntry {
@@ -359,6 +403,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl2024,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "24.2 introduces 80B playlist items, 70B tracks, dynamic trimmed mixer routing",
         },
         CompatibilityEntry {
@@ -366,6 +413,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl2025,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "80B playlist items; dynamic mixer inserts; 25.2.3+ uses 3-byte event 0xAC",
         },
         CompatibilityEntry {
@@ -373,6 +423,9 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl2026,
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
             notes: "88B playlist items; 70B tracks; dynamic mixer; 3-byte event 0xAC",
         },
         CompatibilityEntry {
@@ -380,7 +433,10 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             series: VersionSeries::Fl2026,
             container_and_events: SupportLevel::SyntheticTested,
             semantic_model: SupportLevel::PartiallyInterpreted,
-            notes: "25 dynamic mixer effect slots per insert (no local 26.2 .flp sample yet)",
+            lossless_roundtrip: SupportLevel::SyntheticTested,
+            editing: SupportLevel::SyntheticTested,
+            creation: SupportLevel::SyntheticTested,
+            notes: "25 dynamic mixer effect slots per insert (awaiting real 26.2 .flp verification in FL GUI)",
         },
     ]
 }

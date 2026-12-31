@@ -75,6 +75,73 @@ impl Note {
     pub fn pan_normalized(&self) -> f32 {
         (f32::from(self.pan) - 64.0) / 64.0
     }
+
+    /// Constructs a Piano Roll note with canonical FL Studio defaults (`velocity = 100`, `pan = 64`).
+    pub const fn new(channel_index: u16, key: i32, position: u32, duration: u32) -> Self {
+        Self {
+            position,
+            flags: 0x4000,
+            channel_index,
+            duration,
+            key,
+            fine_pitch: 120,
+            release: 64,
+            midi_channel: 0,
+            pan: 64,
+            velocity: 100,
+            mod_x: 128,
+            mod_y: 128,
+        }
+    }
+
+    /// Enables or clears the FL Studio slide note flag (`0x0008`).
+    pub fn set_slide(&mut self, slide: bool) {
+        if slide {
+            self.flags |= 0x0008;
+        } else {
+            self.flags &= !0x0008;
+        }
+    }
+
+    /// Enables or clears the portamento note flag (`midi_channel` bit `0x10`).
+    pub fn set_portamento(&mut self, portamento: bool) {
+        if portamento {
+            self.midi_channel |= 0x10;
+        } else {
+            self.midi_channel &= !0x10;
+            self.flags &= !0x0010;
+        }
+    }
+
+    /// Enables or clears the muted note flag (`midi_channel` bit `0x20`).
+    pub fn set_muted(&mut self, muted: bool) {
+        if muted {
+            self.midi_channel |= 0x20;
+        } else {
+            self.midi_channel &= !0x20;
+            self.flags &= !0x0020;
+        }
+    }
+}
+
+/// Encodes `Note` records into 24-byte `eid 224` (`PatternNotes`) binary format.
+pub fn encode_pattern_notes(notes: &[Note]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(notes.len() * NOTE_RECORD_BYTES);
+    for n in notes {
+        out.extend_from_slice(&n.position.to_le_bytes());
+        out.extend_from_slice(&n.flags.to_le_bytes());
+        out.extend_from_slice(&n.channel_index.to_le_bytes());
+        out.extend_from_slice(&n.duration.to_le_bytes());
+        out.extend_from_slice(&n.key.to_le_bytes());
+        out.extend_from_slice(&n.fine_pitch.to_le_bytes());
+        out.push(n.release);
+        out.push(n.midi_channel);
+        out.push(n.pan);
+        out.push(n.velocity);
+        out.push(n.mod_x);
+        out.push(n.mod_y);
+    }
+    out
 }
 
 /// Decodes up to `max_records` 24-byte `Note` records from an event `224` payload.
@@ -216,7 +283,8 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    pub(crate) fn new(index: u16) -> Self {
+    /// Creates an empty pattern for the given 1-based FL Studio pattern index.
+    pub fn new(index: u16) -> Self {
         Self {
             index,
             name: String::new(),
@@ -230,6 +298,17 @@ impl Pattern {
             raw_controllers: None,
         }
     }
+}
+
+/// Encodes `PatternControllerEvent` records into 12-byte `eid 223` (`PatternControllers`) payload.
+pub fn encode_pattern_controllers(controllers: &[PatternControllerEvent]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(controllers.len() * 12);
+    for c in controllers {
+        out.extend_from_slice(&c.position.to_le_bytes());
+        out.extend_from_slice(&c.target_id.to_le_bytes());
+        out.extend_from_slice(&c.raw_value.to_le_bytes());
+    }
+    out
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::channels::RgbColor;
+use crate::error::{OpenFlpError, Result};
 use crate::reader::BinaryReader;
 use crate::versions::PlaylistItemLayout;
 
@@ -55,6 +56,24 @@ impl TimeMarkerAction {
             9 => Self::SongStart,
             12 => Self::KeySignature,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// Converts back to the raw action byte stored in `eid 148 >> 24`.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Jump => 1,
+            Self::Loop => 2,
+            Self::Pause => 3,
+            Self::Skip => 4,
+            Self::Start => 5,
+            Self::PunchIn => 6,
+            Self::PunchOut => 7,
+            Self::TimeSignature => 8,
+            Self::SongStart => 9,
+            Self::KeySignature => 12,
+            Self::Unknown(v) => v,
         }
     }
 }
@@ -226,6 +245,103 @@ impl PlaylistTrack {
             raw_info,
         }
     }
+
+    /// Creates a new `PlaylistTrack` with canonical FL Studio defaults for 1-based `index`.
+    pub fn new(index: u32) -> Self {
+        let mut raw = vec![0u8; 70];
+        raw[0..4].copy_from_slice(&index.to_le_bytes());
+        raw[4..8].copy_from_slice(&0x0056_5148u32.to_le_bytes());
+        raw[12] = 1;
+        raw[13..17].copy_from_slice(&1.0f32.to_le_bytes());
+        raw[17..21].copy_from_slice(&(-16i32).to_le_bytes());
+        raw[30..34].copy_from_slice(&5i32.to_le_bytes());
+        raw[38..42].copy_from_slice(&1i32.to_le_bytes());
+        raw[53..57].copy_from_slice(&(-1i32).to_le_bytes());
+        raw[57..61].copy_from_slice(&(-1i32).to_le_bytes());
+        raw[61..65].copy_from_slice(&1i32.to_le_bytes());
+        Self::from_raw(Arc::from(raw))
+    }
+
+    /// Serializes `eid 238` (`PlaylistTrackInfo`) for the target `track_bytes` layout (`47..=70`).
+    pub fn to_bytes(&self, track_bytes: usize) -> Result<Vec<u8>> {
+        let target_len = track_bytes.max(47);
+        let mut out = if self.raw_info.len() >= target_len {
+            self.raw_info[..target_len].to_vec()
+        } else {
+            let mut base = Self::new(self.index).raw_info[..target_len.min(70)].to_vec();
+            if base.len() < target_len {
+                base.resize(target_len, 0);
+            }
+            let copy_len = self.raw_info.len().min(target_len);
+            base[..copy_len].copy_from_slice(&self.raw_info[..copy_len]);
+            base
+        };
+
+        out[0..4].copy_from_slice(&self.index.to_le_bytes());
+        if let Some(c) = self.color {
+            out[4..8].copy_from_slice(&c.raw.to_le_bytes());
+        }
+        if let Some(icon) = self.icon {
+            out[8..12].copy_from_slice(&icon.to_le_bytes());
+        }
+        if let Some(en) = self.enabled {
+            out[12] = u8::from(en);
+        }
+        if let Some(h) = self.height {
+            out[13..17].copy_from_slice(&h.to_le_bytes());
+        }
+        if let Some(perf) = self.performance {
+            if out.len() >= 46 {
+                out[22..26].copy_from_slice(&i32::from(perf.motion).to_le_bytes());
+                out[26..30].copy_from_slice(&i32::from(perf.press).to_le_bytes());
+                out[30..34].copy_from_slice(&i32::from(perf.trigger_sync).to_le_bytes());
+                out[34..38].copy_from_slice(&i32::from(perf.queue).to_le_bytes());
+                out[38..42].copy_from_slice(&i32::from(perf.tolerant).to_le_bytes());
+                out[42..46].copy_from_slice(&i32::from(perf.position_sync).to_le_bytes());
+            }
+        }
+        if let Some(grouped) = self.grouped {
+            if out.len() > 46 {
+                out[46] = u8::from(grouped);
+            }
+        }
+        if let Some(locked) = self.locked {
+            if out.len() > 47 {
+                out[47] = u8::from(locked);
+            } else if locked {
+                return Err(OpenFlpError::UnsupportedWrite {
+                    feature: "PlaylistTrack::locked",
+                    reason: "47-byte track struct (FL < 12.0) cannot store lock bit".to_string(),
+                });
+            }
+        }
+        if let Some(link) = self.track_link {
+            if out.len() >= 61 {
+                out[49..53].copy_from_slice(&(link.kind as i32).to_le_bytes());
+                let ins = link.mixer_insert.map(i32::from).unwrap_or(-1);
+                let ch = link.channel_index.map(i32::from).unwrap_or(-1);
+                out[53..57].copy_from_slice(&ins.to_le_bytes());
+                out[57..61].copy_from_slice(&ch.to_le_bytes());
+            } else if link.kind != 0 || link.mixer_insert.is_some() || link.channel_index.is_some()
+            {
+                return Err(OpenFlpError::UnsupportedWrite {
+                    feature: "PlaylistTrack::track_link",
+                    reason: "requires FL >= 12.9 track layout (>= 61 bytes)".to_string(),
+                });
+            }
+        }
+        if let Some(collapsed) = self.collapsed {
+            if out.len() > 61 {
+                out[61] = u8::from(!collapsed);
+            } else if collapsed {
+                return Err(OpenFlpError::UnsupportedWrite {
+                    feature: "PlaylistTrack::collapsed",
+                    reason: "requires FL >= 20.0 track layout (>= 62 bytes)".to_string(),
+                });
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// A single placed clip on the Playlist timeline (`eid 233`).
@@ -294,6 +410,217 @@ impl PlaylistItem {
     pub fn effective_gain(&self) -> f32 {
         self.gain.unwrap_or(1.0)
     }
+
+    /// Creates a Pattern clip placement record on `track_index` (`1`-based).
+    pub fn new_pattern(
+        pattern_index: u16,
+        position: i32,
+        length: u32,
+        track_index: u32,
+        default_playlist_tracks: usize,
+    ) -> Self {
+        let raw_track_index = default_playlist_tracks.saturating_sub(track_index as usize) as i32;
+        Self {
+            position,
+            pattern_base: DEFAULT_PATTERN_BASE,
+            raw_item_id: DEFAULT_PATTERN_BASE.saturating_add(pattern_index),
+            kind: PlaylistClipKind::Pattern(pattern_index),
+            length,
+            raw_track_index,
+            track_index: Some(track_index),
+            group: 0,
+            flags: 0x0040,
+            start_offset: -1.0,
+            end_offset: -1.0,
+            unique_id: Some(0),
+            fade_in: Some(0.0),
+            fade_in_tension: Some(0.0),
+            fade_out: Some(0.0),
+            fade_out_tension: Some(0.0),
+            gain: Some(1.0),
+            fade_flags: Some(0),
+            stretch_ratio: Some(1.0),
+            crossfade_target: Some(-1),
+            raw_extended: Vec::new(),
+        }
+    }
+
+    /// Creates a Channel (Audio/Automation) clip placement record on `track_index` (`1`-based).
+    pub fn new_channel(
+        channel_index: u16,
+        position: i32,
+        length: u32,
+        track_index: u32,
+        default_playlist_tracks: usize,
+    ) -> Self {
+        let raw_track_index = default_playlist_tracks.saturating_sub(track_index as usize) as i32;
+        Self {
+            position,
+            pattern_base: DEFAULT_PATTERN_BASE,
+            raw_item_id: channel_index,
+            kind: PlaylistClipKind::Channel(channel_index),
+            length,
+            raw_track_index,
+            track_index: Some(track_index),
+            group: 0,
+            flags: 0x0040,
+            start_offset: -1.0,
+            end_offset: -1.0,
+            unique_id: Some(0),
+            fade_in: Some(0.0),
+            fade_in_tension: Some(0.0),
+            fade_out: Some(0.0),
+            fade_out_tension: Some(0.0),
+            gain: Some(1.0),
+            fade_flags: Some(0),
+            stretch_ratio: Some(1.0),
+            crossfade_target: Some(-1),
+            raw_extended: Vec::new(),
+        }
+    }
+
+    /// Appends this item's serialized `32`/`60`/`80`/`88`-byte record to `out`.
+    pub fn encode_into(
+        &self,
+        layout: PlaylistItemLayout,
+        default_playlist_tracks: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let base = if self.pattern_base == 0 {
+            DEFAULT_PATTERN_BASE
+        } else {
+            self.pattern_base
+        };
+        let raw_item_id = match self.kind {
+            PlaylistClipKind::Pattern(p) => {
+                base.checked_add(p)
+                    .ok_or_else(|| OpenFlpError::InvalidWriteValue {
+                        field: "playlist_item.pattern",
+                        reason: "pattern index overflows pattern_base".to_string(),
+                    })?
+            }
+            PlaylistClipKind::Channel(c) => {
+                if c >= base {
+                    return Err(OpenFlpError::InvalidWriteValue {
+                        field: "playlist_item.channel",
+                        reason: "channel index exceeds pattern_base".to_string(),
+                    });
+                }
+                c
+            }
+        };
+        let raw_track_index = match self.track_index {
+            Some(t) => {
+                if (t as usize) > default_playlist_tracks || t == 0 {
+                    return Err(OpenFlpError::InvalidWriteValue {
+                        field: "playlist_item.track_index",
+                        reason: "playlist track index out of valid range for version".to_string(),
+                    });
+                }
+                (default_playlist_tracks - t as usize) as i32
+            }
+            None => self.raw_track_index,
+        };
+
+        let rec_len = layout.byte_len();
+        let mut rec = vec![0u8; rec_len];
+        rec[0..4].copy_from_slice(&self.position.to_le_bytes());
+        rec[4..6].copy_from_slice(&base.to_le_bytes());
+        rec[6..8].copy_from_slice(&raw_item_id.to_le_bytes());
+        rec[8..12].copy_from_slice(&self.length.to_le_bytes());
+        rec[12..16].copy_from_slice(&raw_track_index.to_le_bytes());
+        rec[16..18].copy_from_slice(&self.group.to_le_bytes());
+        rec[18..20].copy_from_slice(&self.flags.to_le_bytes());
+        rec[20..24].copy_from_slice(&0x0000_FFFFu32.to_le_bytes());
+        rec[24..28].copy_from_slice(&self.start_offset.to_le_bytes());
+        rec[28..32].copy_from_slice(&self.end_offset.to_le_bytes());
+
+        if rec_len > 32 {
+            let ext_dst = &mut rec[32..];
+            let copy_len = self.raw_extended.len().min(ext_dst.len());
+            ext_dst[..copy_len].copy_from_slice(&self.raw_extended[..copy_len]);
+            if self.raw_extended.is_empty() {
+                if ext_dst.len() >= 24 {
+                    ext_dst[20..24].copy_from_slice(&1.0f32.to_le_bytes());
+                }
+                if ext_dst.len() >= 48 {
+                    ext_dst[32..40].copy_from_slice(&1.0f64.to_le_bytes());
+                    ext_dst[44..48].copy_from_slice(&(-1i32).to_le_bytes());
+                }
+            }
+        }
+
+        if layout == PlaylistItemLayout::V32 {
+            let has_v60_custom = self.fade_in.is_some_and(|v| v != 0.0)
+                || self.fade_out.is_some_and(|v| v != 0.0)
+                || self.gain.is_some_and(|v| (v - 1.0).abs() > 1e-6);
+            if has_v60_custom {
+                return Err(OpenFlpError::UnsupportedWrite {
+                    feature: "PlaylistItem fades/gain",
+                    reason: "FL 10-20.8 (32-byte layout) does not support clip fades or gain"
+                        .to_string(),
+                });
+            }
+        }
+        if layout == PlaylistItemLayout::V32 || layout == PlaylistItemLayout::V60 {
+            let has_v80_custom = self.stretch_ratio.is_some_and(|v| (v - 1.0).abs() > 1e-6)
+                || self.crossfade_target.is_some_and(|v| v != -1);
+            if has_v80_custom {
+                return Err(OpenFlpError::UnsupportedWrite {
+                    feature: "PlaylistItem stretch_ratio/crossfade_target",
+                    reason: "FL < 24.2 (32/60-byte layout) does not support clip stretch_ratio or crossfade_target".to_string(),
+                });
+            }
+        }
+
+        if rec_len >= 60 {
+            if let Some(uid) = self.unique_id {
+                rec[32..36].copy_from_slice(&uid.to_le_bytes());
+            }
+            if let Some(v) = self.fade_in {
+                rec[36..40].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.fade_in_tension {
+                rec[40..44].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.fade_out {
+                rec[44..48].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.fade_out_tension {
+                rec[48..52].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.gain {
+                rec[52..56].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.fade_flags {
+                rec[56..60].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        if rec_len >= 80 {
+            if let Some(v) = self.stretch_ratio {
+                rec[64..72].copy_from_slice(&v.to_le_bytes());
+            }
+            if let Some(v) = self.crossfade_target {
+                rec[76..80].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        out.extend_from_slice(&rec);
+        Ok(())
+    }
+}
+
+/// Encodes playlist clip records into `eid 233` (`PlaylistItems`).
+pub fn encode_playlist_items(
+    items: &[PlaylistItem],
+    layout: PlaylistItemLayout,
+    default_playlist_tracks: usize,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(items.len() * layout.byte_len());
+    for item in items {
+        item.encode_into(layout, default_playlist_tracks, &mut out)?;
+    }
+    Ok(out)
 }
 
 /// Decodes playlist clip records from an `eid 233` (`PlaylistItems`) payload.
@@ -480,7 +807,8 @@ pub struct Arrangement {
 }
 
 impl Arrangement {
-    pub(crate) fn new(index: u16) -> Self {
+    /// Creates an empty playlist arrangement with index `index`.
+    pub fn new(index: u16) -> Self {
         Self {
             index,
             name: String::new(),
