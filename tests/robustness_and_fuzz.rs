@@ -62,6 +62,19 @@ fn never_panics_on_any_prefix_truncation() {
 }
 
 #[test]
+fn many_mixer_insert_events_do_not_panic() {
+    let mut data = sample_flp_bytes();
+    for _ in 0..513 {
+        data.extend_from_slice(&[236, 0]);
+    }
+    let payload_len = (data.len() - 22) as u32;
+    data[18..22].copy_from_slice(&payload_len.to_le_bytes());
+    let project = Project::from_bytes(&data).unwrap();
+    assert_eq!(project.mixer.inserts.len(), 513);
+    assert_eq!(project.to_bytes().unwrap(), data);
+}
+
+#[test]
 fn enforces_event_and_payload_limits() {
     let data = sample_flp_bytes();
     let opts = ParseOptions {

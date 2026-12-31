@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use openflp::patterns::Note;
-use openflp::{parse_event_stream, FlpContainer, ParseLimits, Project};
+use openflp::{parse_event_stream, EventIter, FlpContainer, ParseLimits, Project};
 
 fn build_benchmark_flp(channel_count: u16, note_count: usize, playlist_items: usize) -> Vec<u8> {
     let mut events = Vec::new();
@@ -91,6 +91,23 @@ fn bench_case(
     iters: usize,
 ) {
     let limits = ParseLimits::default();
+    // Warm up allocator and CPU frequency before timing.
+    for _ in 0..4 {
+        let p = Project::from_bytes(bytes).unwrap();
+        std::hint::black_box(p.to_bytes().unwrap().len());
+    }
+
+    let t_iter = Instant::now();
+    for _ in 0..iters {
+        let c = FlpContainer::parse(bytes, &limits).unwrap();
+        let mut count = 0usize;
+        for ev in EventIter::new(c.data_payload, c.data_offset, None) {
+            count += ev.unwrap().id as usize;
+        }
+        std::hint::black_box(count);
+    }
+    let dt_iter = t_iter.elapsed();
+
     let t0 = Instant::now();
     for _ in 0..iters {
         let c = FlpContainer::parse(bytes, &limits).unwrap();
@@ -155,8 +172,9 @@ fn bench_case(
 
     let mb_total = (bytes.len() * iters) as f64 / (1024.0 * 1024.0);
     println!(
-        "{label:18} | size={:7} B | iters={iters:4} | raw={:6.1} MiB/s | read={:6.1} MiB/s | lossless_w={:6.1} MiB/s | edit_w={:6.1} MiB/s | rt={:6.1} MiB/s | create_w={:7.3} ms",
+        "{label:18} | size={:7} B | iters={iters:4} | iter={:8.1} MiB/s | raw={:7.1} MiB/s | read={:6.1} MiB/s | lossless_w={:6.1} MiB/s | edit_w={:6.1} MiB/s | rt={:6.1} MiB/s | create_w={:7.3} ms",
         bytes.len(),
+        mb_total / dt_iter.as_secs_f64(),
         mb_total / dt_raw.as_secs_f64(),
         mb_total / dt_sem.as_secs_f64(),
         mb_total / dt_lossless.as_secs_f64(),
