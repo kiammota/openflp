@@ -37,3 +37,7 @@ required-features = ["serde"]
 [[example]]
 name = "validate_corpus"
 path = "examples/validate_corpus.rs"
+
+[[bench]]
+name = "parse_benchmark"
+harness = false
