@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **FL Studio 11/12 & 26.2.3 stress-test fixes (`events`, `versions`, `playlist`, `project`, `writer`)**:
+  - Fixed mixer effect slot decoding & serialization order (`eid 98`): real FL Studio `12.5–26.2.3` emits slot body events (`201`, `212`, `213`, `203`, `128`, `155`) **before** the slot's closing `eid 98(slot_idx)` rather than after. Previously Slot 0 of populated inserts was dropped into `pending_plugin_name` and subsequent slots shifted off-by-one; both real post-slot `98` and legacy synthetic pre-slot `98` are now handled accurately, and `writer.rs` emits real FL post-slot order (along with `eid 53` `MixerInsertSlotCount` for `FL 26.2+`).
+  - Extended `FlVersion::uses_legacy_mixer_slots` to `< 12.5` (matching real `11.1.0` and `12.1.0` files that omit `eid 98`) and cataloged `eid 91` (`PatternStep`, confirmed FL 10/11 Step Sequencer dot `(channel_u8 << 8) | step_u8`).
+  - Fixed `PlaylistItems` (`eid 233`) track decoding when upper 16 bits of `[12..16]` carry clip group IDs (`Adam Szabo` `12.1.0` & `26.2.3`) and fixed `PlaylistView` (`eid 242`) `zoom_x` offset (`f64` at `bytes[12..20]` instead of unaligned `bytes[16..24]`).
 - **FL Studio 10 compatibility & fidelity (`versions`, `playlist`, `project`, `writer`)**:
   - Updated `FormatProfile::for_version` for pre-FL 11 releases: `default_playlist_tracks = 99` (`< 11.0`, matching empirical `99 - track` clip coordinates `72..=98` in `10.0.0`–`10.0.9`), `playlist_track_bytes = 22` (`9.8.0..11.0`) and `16` (`< 9.8.0`), and `max_mixer_slots = 8` (`< 11.0`).
   - Removed the `47`-byte minimum clamp in `PlaylistTrack::to_bytes` (`target_len = track_bytes.max(16)`) so FL `8.5`–`10.0.9` track serialization writes canonical `16B`/`22B` structs cleanly.

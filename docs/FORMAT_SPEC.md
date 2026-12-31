@@ -86,7 +86,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `207` | `ProjectAuthor` | Text | Confirmed |
 | `231` | `ChannelGroupName` | Text | Confirmed |
 | `237` | `ProjectTimestamp` | 16B `WorkTime` (`f64 started_days`, `f64 spent_days`) | Confirmed |
-| `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view / `8B` `(mode, root)` | Confirmed |
+| `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view (`zoom_x` `f64 @ 12..20`) / `8B` `(mode, root)` | Confirmed |
 
 ### Channel Rack Events (`64` `NewChannel`)
 | ID | Name | Format / Notes | Confidence |
@@ -133,11 +133,11 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 
 ### Playlist Events (`99` `NewArrangement`, `241` `ArrangementName`)
 - **`233` (`PlaylistItems`)** record size evolution (confirmed):
-  - FL `10.9` – `20.8`: **32 bytes**
+  - FL `10.0` – `20.8`: **32 bytes**
   - FL `20.99` – `24.1`: **60 bytes**
   - FL `24.2` – `25.2`: **80 bytes**
   - FL `26.1+`: **88 bytes**
-  - Common prefix (`0..32`): `i32 position`, `u16 pattern_base (0x5000)`, `u16 raw_item_id` (`< base` = channel clip, `>= base` = pattern clip `id - base`), `u32 length`, `i32 raw_track_index` (`total_tracks - track`), `u16 group`, `u16 flags`, `u32 unknown`, `f32 start_offset`, `f32 end_offset`.
+  - Common prefix (`0..32`): `i32 position`, `u16 pattern_base (0x5000)`, `u16 raw_item_id` (`< base` = channel clip, `>= base` = pattern clip `id - base`), `u32 length`, `u16 raw_track_index` (`total_tracks - track`) at `12..14`, `u16 clip_group` (`0` = none, `1+` = grouped) at `14..16`, `u16` field (`120`) at `16..18`, `u16 flags` (`0x2000` mute verified in audio engine) at `18..20`, `f32 start_offset`, `f32 end_offset`.
   - Extended `60B+`: `32..36` `u32 unique_id`, `36..40` `f32 fade_in`, `40..44` `f32 fade_in_tension`, `44..48` `f32 fade_out`, `48..52` `f32 fade_out_tension`, `52..56` `f32 gain`, `56..60` `u32 fade_flags`.
   - Extended `80B+`: `64..72` `f64 stretch_ratio` (`1.0` default), `76..80` `i32 crossfade_target` (`-1` unset).
 - **`238` (`PlaylistTrackInfo`)** struct size evolution (confirmed):
@@ -148,14 +148,16 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
   - FL `12.9`: **61 bytes**
   - FL `20.0`: **62 bytes**
   - FL `20.1` – `24.1`: **66 bytes**
-  - FL `24.2` – `26.1`: **70 bytes**
+  - FL `24.2` – `26.2`: **70 bytes**
 
 ### Mixer Events
-- **`236` (`MixerInsertParams`)**: **5B** (FL 10–11.1) -> **8B** (FL 11.5–12.5) -> **12B** (FL 12.9–26.1).
+- **`236` (`MixerInsertParams`)**: **5B** (FL 10–11.1) -> **8B** (FL 11.5–12.5) -> **12B** (FL 12.9–26.2).
 - **`235` (`MixerRouting`)**: **105B** fixed (FL 10–12.5) -> **127B** fixed (FL 12.9–24.1) -> **Variable trailing-zero-trimmed dynamic byte row** (FL 24.2+).
 - **`225` (`MixerParams`)**: Array of **12-byte** `(u32 head, u32 (place << 16) | param_id, i32 value)` records (`place` base is `0x2000` in `< 24.2` and `0x7000` in `>= 24.2`; `0x4000_0000` = project main volume; `0x1fc0` = volume, `0x1fc1` = pan, `0x1fc2` = stereo separation (`±64`), `0x1fd0..0x1fe2` = 3-band EQ, `0x1f00`/`0x1f01` = slot enable/mix, `0x1f40..0x1fbe` legacy sends / `0x2000+target` modern sends).
+- **`53` (`MixerInsertSlotCount`)**: 1-byte dynamic slot count per insert in FL `26.2+` (e.g., `10..=25`), emitted right after `eid 236`.
 - **`147` / `154` / `165` / `166` / `95` / `103`**: Output, input, recording source, monitor mode, icon, and declared insert count.
-- **`98` (`MixerSlotIndex`)** vs legacy **`201` + `212` (`WindowPositions`)**: Pre-FL 11 (`8.5`–`10.0.9`) omits `eid 98` and emits only populated slots (`0..=7`) as `PluginName (201)` -> `WindowPositions (212, 52B where u32[0..4] = insert_index and u32[4..8] = slot_index)` -> `PluginData (213)`. FL 11–26.1 emits `0..=9` (`eid 98`), and FL 2026.2 expands up to `0..=24` dynamic slots.
+- **`98` (`MixerSlotIndex`)** vs legacy **`201` + `212` (`WindowPositions`)**: FL `8.5`–`12.1` omits `eid 98` and emits only populated slots as `PluginName (201)` -> `WindowPositions (212, 52B where u32[0..4] = insert_index, u32[4..8] = slot_index, bytes[36..52] = window x,y,w,h)` -> `PluginData (213)`. FL `12.5`–`26.2` emits populated slots BEFORE their closing `eid 98(slot_idx)` (`201 -> 212 -> 213 -> [203/128/155] -> 98(slot_idx)`), and `98` alone for empty slots.
+- **`91` (`PatternStep`)**: Legacy FL `10`/`11` 16-step Sequencer dot (`(channel_u8 << 8) | step_u8`, confirmed by FL `26.2.3` auto-converting `[0x0100, 0x0104, 0x0108, 0x010c]` into notes at `0, 96, 192, 288` on channel `1`).
 
 ### Automation & Init Controls (`216`, `226`, `227`, `230`, `234`)
 - **`216` (`InitControlValues`)**: Array of **12-byte** `(u32 head, u32 target_id, i32 raw_value)` initial parameter entries.
