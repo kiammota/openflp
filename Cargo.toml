@@ -33,3 +33,7 @@ path = "examples/inspect_flp.rs"
 name = "dump_json"
 path = "examples/dump_json.rs"
 required-features = ["serde"]
+
+[[example]]
+name = "validate_corpus"
+path = "examples/validate_corpus.rs"
