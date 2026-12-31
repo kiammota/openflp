@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::automation::{encode_init_controls, AutomationClip, AutomationPoint, LinkKind};
@@ -3320,6 +3321,8 @@ pub(crate) fn write_bytes_to_path(path: &Path, bytes: &[u8], allow_overwrite: bo
         return Ok(());
     }
 
+    static TMP_FILE_SEQ: AtomicUsize = AtomicUsize::new(0);
+
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -3328,16 +3331,44 @@ pub(crate) fn write_bytes_to_path(path: &Path, bytes: &[u8], allow_overwrite: bo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "project.flp".to_string());
-    let tmp_path = parent.join(format!(".{file_name}.openflp-tmp-{}", std::process::id()));
+
+    let mut tmp_path = parent.join(format!(
+        ".{file_name}.openflp-tmp-{}-{}",
+        std::process::id(),
+        TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut tmp_file = None;
+    for _ in 0..16 {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => {
+                tmp_file = Some(f);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                tmp_path = parent.join(format!(
+                    ".{file_name}.openflp-tmp-{}-{}",
+                    std::process::id(),
+                    TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
+            }
+            Err(err) => return Err(OpenFlpError::Io(err)),
+        }
+    }
+    let mut file = tmp_file.ok_or_else(|| {
+        OpenFlpError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique temporary file name",
+        ))
+    })?;
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         Ok(())
     })();
 

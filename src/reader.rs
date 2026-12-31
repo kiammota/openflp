@@ -353,7 +353,7 @@ pub fn decode_utf16_or_fallback(bytes: &[u8]) -> (String, bool) {
     (out, lossy)
 }
 
-const fn cp1252_to_char(byte: u8, lossy: &mut bool) -> char {
+fn cp1252_to_char(byte: u8, lossy: &mut bool) -> char {
     match byte {
         0x80 => '\u{20AC}',
         0x82 => '\u{201A}',
