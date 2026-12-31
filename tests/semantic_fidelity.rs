@@ -505,3 +505,26 @@ fn decodes_legacy_0x2000_automation_remote_and_init_targets_plus_ilshared_macro(
         None
     );
 }
+
+#[test]
+fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
+    let mut w = FlpWriter::new(192, 0);
+    w.ansi(199, "26.2.0");
+    w.u16(103, 2);
+    w.u8(42, 0);
+    w.var(236, &[0; 12]);
+    w.var(235, &[0, 1]);
+    w.utf16(204, "Drum bus");
+    w.u32(149, 0xff332211);
+    w.u8(42, 1);
+    w.var(236, &[0; 12]);
+    w.var(235, &[1, 0]);
+
+    let project = Project::from_bytes(&w.finish()).unwrap();
+    assert_eq!(project.mixer.inserts.len(), 2);
+    assert_eq!(project.mixer.inserts[0].name, None);
+    assert_eq!(project.mixer.inserts[0].routed_to, vec![1]);
+    assert_eq!(project.mixer.inserts[1].name.as_deref(), Some("Drum bus"));
+    assert_eq!(project.mixer.inserts[1].flags_byte, Some(1));
+    assert_eq!(project.mixer.inserts[1].routed_to, vec![0]);
+}

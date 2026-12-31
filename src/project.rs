@@ -966,6 +966,8 @@ struct SemanticInterpreter {
     pending_loop_channel: Option<u16>,
     pending_cut_groups: Option<u32>,
     next_mixer_insert: usize,
+    mixer_header_pending: bool,
+    mixer_headers_before_params: bool,
     saw_mixer_slot_index: bool,
     mixer_post_slot_98: bool,
     pending_mixer_slot: Option<usize>,
@@ -1010,6 +1012,8 @@ impl SemanticInterpreter {
             pending_loop_channel: None,
             pending_cut_groups: None,
             next_mixer_insert: 0,
+            mixer_header_pending: false,
+            mixer_headers_before_params: false,
             saw_mixer_slot_index: false,
             mixer_post_slot_98: false,
             pending_mixer_slot: None,
@@ -1132,6 +1136,13 @@ impl SemanticInterpreter {
 
     pub(crate) fn interpret_slice(&mut self, raw_events: &[RawEvent]) {
         self.mixer_post_slot_98 = detect_mixer_eid98_post_slot(raw_events);
+        // FL-written files put insert headers before parameters; older OpenFLP
+        // writers put them after routing. Preserve both layouts.
+        let first_params = raw_events.iter().position(|event| event.id == 236);
+        let first_flags = raw_events.iter().position(|event| event.id == 42);
+        self.mixer_headers_before_params =
+            matches!((first_flags, first_params), (Some(flags), Some(params)) if flags < params);
+        self.mixer_header_pending = self.mixer_headers_before_params;
         for ev in raw_events {
             self.process_event(ev);
         }
@@ -1220,6 +1231,22 @@ impl SemanticInterpreter {
             return;
         };
 
+        // Insert headers precede their parameter record. Routing ends the previous
+        // insert, so header fields following it belong to the next insert.
+        if self.mixer_header_pending
+            && matches!(
+                ev.id,
+                42 | 49 | 95 | 147 | 149 | 154 | 155 | 165 | 166 | 204
+            )
+        {
+            let insert_idx = self.ensure_mixer_insert(self.next_mixer_insert);
+            self.section = ActiveSection::MixerInsert {
+                insert_idx,
+                slot_idx: None,
+            };
+            self.mixer_header_pending = false;
+        }
+
         match known {
             // Section transitions
             KnownEvent::NewChannel => {
@@ -1253,6 +1280,7 @@ impl SemanticInterpreter {
             KnownEvent::MixerInsertParams => {
                 self.flush_pending_marker(String::new());
                 let insert_idx = self.next_mixer_insert;
+                self.mixer_header_pending = false;
                 self.next_mixer_insert += 1;
                 self.ensure_mixer_insert(insert_idx);
                 if let Some(arc) = ev.payload.as_arc_bytes() {
@@ -1336,6 +1364,7 @@ impl SemanticInterpreter {
                     insert_idx,
                     slot_idx: None,
                 };
+                self.mixer_header_pending = self.mixer_headers_before_params;
             }
 
             // Project-wide settings
@@ -1507,6 +1536,7 @@ impl SemanticInterpreter {
             }
             KnownEvent::MixerInsertCount => {
                 self.mixer.declared_insert_count = ev.payload.as_u32().map(|v| v as u16);
+                self.mixer_header_pending = self.mixer_headers_before_params;
             }
 
             // Shared / context-sensitive events
