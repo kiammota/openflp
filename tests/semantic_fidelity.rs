@@ -146,8 +146,8 @@ fn verifies_concrete_musical_values_end_to_end() {
     w.u16(64, 2);
     w.u8(21, 5);
     w.utf16(203, "Snare Vol Env");
-    let mut auto = vec![0u8; 37];
-    auto[13..17].copy_from_slice(&2u32.to_le_bytes());
+    let mut auto = vec![0u8; 21];
+    auto[17..21].copy_from_slice(&2u32.to_le_bytes());
     auto.extend_from_slice(&0.0f64.to_le_bytes());
     auto.extend_from_slice(&0.2f64.to_le_bytes());
     auto.extend_from_slice(&0.0f32.to_le_bytes());
@@ -156,6 +156,7 @@ fn verifies_concrete_musical_values_end_to_end() {
     auto.extend_from_slice(&0.9f64.to_le_bytes());
     auto.extend_from_slice(&(-0.5f32).to_le_bytes());
     auto.extend_from_slice(&2u32.to_le_bytes()); // Hold
+    auto.extend_from_slice(&[0u8; 112]);
     w.var(234, &auto);
 
     // Pattern 1: 2 notes (one slide, one normal)
@@ -240,7 +241,7 @@ fn verifies_concrete_musical_values_end_to_end() {
     };
     push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1fc0, 6400); // Insert 2 vol = 0.5
     push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1fc1, 3200); // Insert 2 pan = +0.5
-    push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1fc2, -3200); // Insert 2 stereo sep = -0.5
+    push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1fc2, -32); // Insert 2 stereo sep = -0.5
     push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x2003, 6400); // Insert 2 -> Insert 3 send = 0.5
     push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1f00, 1); // Slot 0 enabled
     push_mp(&mut mp, (0x7000 + 2 * 64) << 16 | 0x1f01, 9600); // Slot 0 mix = 0.75

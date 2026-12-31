@@ -46,16 +46,22 @@ impl Note {
         (self.flags & 0x0008) != 0
     }
 
-    /// Returns `true` if the portamento flag (`0x0010`) is set on this note.
+    /// Returns `true` if portamento is set (`midi_channel` bit `0x10` or `flags` bit `0x0010`).
     #[inline]
     pub const fn is_portamento(&self) -> bool {
-        (self.flags & 0x0010) != 0
+        (self.midi_channel & 0x10) != 0 || (self.flags & 0x0010) != 0
     }
 
-    /// Returns `true` if this note is muted (`0x0020`).
+    /// Returns `true` if this note is muted (`midi_channel` bit `0x20` or `flags` bit `0x0020`).
     #[inline]
     pub const fn is_muted(&self) -> bool {
-        (self.flags & 0x0020) != 0
+        (self.midi_channel & 0x20) != 0 || (self.flags & 0x0020) != 0
+    }
+
+    /// Note color group (`0..=15`) from the low nibble of byte 19.
+    #[inline]
+    pub const fn color_group(&self) -> u8 {
+        self.midi_channel & 0x0F
     }
 
     /// Normalized velocity in `0.0..=1.0`.

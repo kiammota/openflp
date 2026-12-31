@@ -7,8 +7,8 @@ use crate::reader::BinaryReader;
 
 /// Byte length of each automation point inside event `234` (`AutomationData`).
 pub const AUTOMATION_POINT_BYTES: usize = 24;
-/// Minimum header size preceding automation points inside event `234`.
-pub const AUTOMATION_HEADER_BYTES: usize = 37;
+/// Header size preceding `declared_points` × 24-byte points inside event `234` (followed by LFO/envelope tail).
+pub const AUTOMATION_HEADER_BYTES: usize = 21;
 
 /// Decoded destination of a 32-bit FL Studio automation target identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,14 +161,17 @@ pub fn parse_automation_data(
         return (None, Vec::new(), bytes.len());
     }
 
-    let declared_points = Some(u32::from_le_bytes([
-        bytes[13], bytes[14], bytes[15], bytes[16],
-    ]));
+    let declared = u32::from_le_bytes([bytes[17], bytes[18], bytes[19], bytes[20]]);
+    let declared_points = Some(declared);
 
     let body = &bytes[AUTOMATION_HEADER_BYTES..];
-    let total = body.len() / AUTOMATION_POINT_BYTES;
-    let remainder = body.len() % AUTOMATION_POINT_BYTES;
-    let count = total.min(max_records);
+    let available = body.len() / AUTOMATION_POINT_BYTES;
+    let count = (declared as usize).min(available).min(max_records);
+    let remainder = if (declared as usize) > available {
+        body.len() % AUTOMATION_POINT_BYTES
+    } else {
+        0
+    };
 
     let mut points = Vec::with_capacity(count);
     let mut reader = BinaryReader::new(&body[..count * AUTOMATION_POINT_BYTES]);
@@ -182,9 +185,10 @@ pub fn parse_automation_data(
         let Ok(tension) = reader.read_f32_le("automation point tension") else {
             break;
         };
-        let Ok(mode_raw) = reader.read_u32_le("automation point mode") else {
+        let Ok(mode_word) = reader.read_u32_le("automation point mode") else {
             break;
         };
+        let mode_raw = mode_word & 0xFF;
         points.push(AutomationPoint {
             position_delta,
             value,
@@ -343,7 +347,7 @@ mod tests {
     #[test]
     fn parses_automation_points_and_targets() {
         let mut buf = vec![0u8; AUTOMATION_HEADER_BYTES];
-        buf[13..17].copy_from_slice(&2u32.to_le_bytes());
+        buf[17..21].copy_from_slice(&2u32.to_le_bytes());
         buf.extend_from_slice(&0.0f64.to_le_bytes());
         buf.extend_from_slice(&0.25f64.to_le_bytes());
         buf.extend_from_slice(&0.0f32.to_le_bytes());
@@ -352,6 +356,7 @@ mod tests {
         buf.extend_from_slice(&0.75f64.to_le_bytes());
         buf.extend_from_slice(&0.5f32.to_le_bytes());
         buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 112]); // trailing LFO/envelope block ignored cleanly
 
         let (decl, pts, rem) = parse_automation_data(&buf, 100);
         assert_eq!(decl, Some(2));

@@ -107,9 +107,9 @@ pub struct MixerInsert {
     pub pan_raw: Option<i32>,
     /// Normalized insert pan (`-1.0..=1.0`, `pan_raw / 6400.0`).
     pub pan: Option<f32>,
-    /// Raw stereo separation from `eid 225` (`0x1fc2`, `0` = default, `±6400` = merged/separated).
+    /// Raw stereo separation from `eid 225` (`0x1fc2`, `0` = default, `±64` = merged/separated).
     pub stereo_separation_raw: Option<i32>,
-    /// Normalized stereo separation (`stereo_separation_raw / 6400.0`).
+    /// Normalized stereo separation (`stereo_separation_raw / 64.0`).
     pub stereo_separation: Option<f32>,
     /// 3-band built-in EQ gains (`0x1fd0`, `0x1fd1`, `0x1fd2`).
     pub eq_gains_raw: [Option<i32>; 3],
@@ -332,7 +332,7 @@ pub(crate) fn apply_mixer_param_records(
             }
             0x1fc2 => {
                 ins.stereo_separation_raw = Some(rec.value);
-                ins.stereo_separation = Some((rec.value as f32 / 6400.0).clamp(-1.0, 1.0));
+                ins.stereo_separation = Some((rec.value as f32 / 64.0).clamp(-1.0, 1.0));
             }
             0x1fd0..=0x1fd2 => ins.eq_gains_raw[(pid - 0x1fd0) as usize] = Some(rec.value),
             0x1fd8..=0x1fda => ins.eq_freqs_raw[(pid - 0x1fd8) as usize] = Some(rec.value),
@@ -416,7 +416,7 @@ mod tests {
             MixerParamRecord {
                 head: 0,
                 target: ((MIXER_PLACE_BASE + 64) << 16) | 0x1fc2,
-                value: 3200,
+                value: 32,
             },
             MixerParamRecord {
                 head: 0,

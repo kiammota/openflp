@@ -184,21 +184,21 @@ pub struct ChannelPolyphony {
 pub struct ChannelEnvelope {
     /// Tab/envelope flags (`bytes[0..4]`).
     pub flags: i32,
-    /// Envelope enabled (`flags & 0x01 != 0`, or target-specific).
+    /// Envelope enabled (`bytes[4..8] != 0`, stored as `-1` when on, `0` when off).
     pub enabled: bool,
-    /// Pre-delay (`bytes[4..8]`).
+    /// Pre-delay (`bytes[8..12]`).
     pub predelay: i32,
-    /// Attack (`bytes[8..12]`).
+    /// Attack (`bytes[12..16]`).
     pub attack: i32,
-    /// Hold (`bytes[12..16]`).
+    /// Hold (`bytes[16..20]`).
     pub hold: i32,
-    /// Decay (`bytes[16..20]`).
+    /// Decay (`bytes[20..24]`).
     pub decay: i32,
-    /// Sustain (`bytes[20..24]`).
+    /// Sustain (`bytes[24..28]`).
     pub sustain: i32,
-    /// Release (`bytes[24..28]`).
+    /// Release (`bytes[28..32]`).
     pub release: i32,
-    /// Amount (`bytes[28..32]`).
+    /// Amount (`bytes[32..36]`).
     pub amount: i32,
     /// Raw `eid 218` payload preserved verbatim.
     pub raw: Arc<[u8]>,
@@ -213,17 +213,16 @@ impl ChannelEnvelope {
                 0
             }
         };
-        let flags = i(0);
         Self {
-            flags,
-            enabled: (flags & 0x04) != 0 || (flags & 0x01) != 0,
-            predelay: i(4),
-            attack: i(8),
-            hold: i(12),
-            decay: i(16),
-            sustain: i(20),
-            release: i(24),
-            amount: i(28),
+            flags: i(0),
+            enabled: i(4) != 0,
+            predelay: i(8),
+            attack: i(12),
+            hold: i(16),
+            decay: i(20),
+            sustain: i(24),
+            release: i(28),
+            amount: i(32),
             raw,
         }
     }

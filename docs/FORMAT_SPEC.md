@@ -108,7 +108,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `203` | `ObjectName` | Channel name (FL 12+) | Confirmed |
 | `209` / `138` | `ChannelEcho` / `ChannelEchoMod` | `20B` `(feed, pan, pitch, count, time)` + `mod_y`/`mod_x` | Confirmed |
 | `213` | `PluginData` | Native or `Fruity Wrapper` state blob | Partially Interpreted |
-| `218` | `ChannelEnvelope` | Envelope/LFO ADSR + flags (`raw` preserved) | Confirmed |
+| `218` | `ChannelEnvelope` | 17×`i32` (`68B`): `flags`, `enabled` (`-1`/`0`), `delay..amount`, LFO & tensions (`raw` preserved) | Confirmed |
 | `219` | `ChannelLevels` | `24B`: `i32` pan (`6400` center), `i32` volume (`0..12800`), `i32` pitch (cents) | Confirmed |
 | `221` | `ChannelPolyphony` | `max_voices`, `slide_time`, `flags` | Confirmed |
 | `228` | `ChannelTracking` | `16B` `(middle_value, pan, mod_x, mod_y)` (volume, key) | Confirmed |
@@ -150,12 +150,12 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 ### Mixer Events
 - **`236` (`MixerInsertParams`)**: **5B** (FL 10–11.1) -> **8B** (FL 11.5–12.5) -> **12B** (FL 12.9–26.1).
 - **`235` (`MixerRouting`)**: **105B** fixed (FL 10–12.5) -> **127B** fixed (FL 12.9–24.1) -> **Variable trailing-zero-trimmed dynamic byte row** (FL 24.2+).
-- **`225` (`MixerParams`)**: Array of **12-byte** `(u32 head, u32 (place << 16) | param_id, i32 value)` records (`place` base is `0x2000` in `< 24.2` and `0x7000` in `>= 24.2`; `0x4000_0000` = project main volume; `0x1fc0` = volume, `0x1fc1` = pan, `0x1fc2` = stereo separation, `0x1fd0..0x1fe2` = 3-band EQ, `0x1f00`/`0x1f01` = slot enable/mix, `0x1f40..0x1fbe` legacy sends / `0x2000+target` modern sends).
+- **`225` (`MixerParams`)**: Array of **12-byte** `(u32 head, u32 (place << 16) | param_id, i32 value)` records (`place` base is `0x2000` in `< 24.2` and `0x7000` in `>= 24.2`; `0x4000_0000` = project main volume; `0x1fc0` = volume, `0x1fc1` = pan, `0x1fc2` = stereo separation (`±64`), `0x1fd0..0x1fe2` = 3-band EQ, `0x1f00`/`0x1f01` = slot enable/mix, `0x1f40..0x1fbe` legacy sends / `0x2000+target` modern sends).
 - **`147` / `154` / `165` / `166` / `95` / `103`**: Output, input, recording source, monitor mode, icon, and declared insert count.
 - **`98` (`MixerSlotIndex`)**: `0..=9` historically; up to `0..=24` dynamic slots in FL 2026.2 (per Image-Line 2026.2 release notes).
 
 ### Automation & Init Controls (`216`, `226`, `227`, `230`, `234`)
 - **`216` (`InitControlValues`)**: Array of **12-byte** `(u32 head, u32 target_id, i32 raw_value)` initial parameter entries.
 - **`227` (`AutomationLink`)** + **`230` (`LinkFormula`)**: `20`-byte link records (`flags_and_output` with `0x8000` marking internal controller vs automation clip, `source_id`, `target_id`, `smoothing`) plus optional mapping formula text.
-- **`234` (`AutomationData`)**: `37`-byte header + array of **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u32 curve_mode`). Confirmed across FL 11–26.
+- **`234` (`AutomationData`)**: `21`-byte header (`count` at bytes `17..21`) + `count` × **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u8 mode`, `u8 reserved[2]`, `u8 flag`) + trailing `112`/`136`-byte LFO/envelope block. Confirmed across 2,227 clips in FL 10–26.
 - **`226` (`RemoteControllerLink`)**: `20`-byte remote MIDI link records (`source_id`, `parameter_id`, `destination`).

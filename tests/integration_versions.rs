@@ -270,12 +270,13 @@ fn parses_historical_eras_10_through_2026_1() {
         b.push_u16(64, 1);
         b.push_u8(21, 5);
         b.push_text(name_eid, "Filter Cutoff", c.u16_str);
-        let mut auto_blob = vec![0u8; 37];
-        auto_blob[13..17].copy_from_slice(&1u32.to_le_bytes());
+        let mut auto_blob = vec![0u8; 21];
+        auto_blob[17..21].copy_from_slice(&1u32.to_le_bytes());
         auto_blob.extend_from_slice(&0.0f64.to_le_bytes());
         auto_blob.extend_from_slice(&0.8f64.to_le_bytes());
         auto_blob.extend_from_slice(&0.0f32.to_le_bytes());
         auto_blob.extend_from_slice(&8u32.to_le_bytes()); // Smooth
+        auto_blob.extend_from_slice(&[0u8; 112]);
         b.push_var(234, &auto_blob);
 
         // Pattern 1
