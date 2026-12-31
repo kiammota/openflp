@@ -5,7 +5,9 @@ edition = "2021"
 rust-version = "1.80"
 license = "MIT"
 description = "Independent Rust library for reading and structurally interpreting FL Studio (.flp) project files"
+homepage = "https://github.com/kiammota/openflp"
 repository = "https://github.com/kiammota/openflp"
+documentation = "https://docs.rs/openflp"
 readme = "README.md"
 keywords = ["fl-studio", "flp", "audio", "daw", "parser"]
 categories = ["multimedia::audio", "parser-implementations"]
@@ -24,6 +26,9 @@ serde = { version = "1.0", features = ["derive", "rc"], optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [[example]]
 name = "inspect_flp"
