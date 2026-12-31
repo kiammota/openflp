@@ -840,16 +840,36 @@ pub struct PlaylistView {
 
 impl PlaylistView {
     /// Parses a `PlaylistView` (`eid 242`) payload.
+    ///
+    /// Confirmed 28-byte layout (FL Studio 20-26):
+    /// - `bytes[4..12]`: horizontal scroll (`f64`, stored rounded in [`Self::scroll_x`]; see [`Self::scroll_x_exact`])
+    /// - `bytes[12..20]`: horizontal zoom factor (`f64`, [`Self::zoom_x`])
+    /// - `bytes[20..24]`: vertical scroll offset (`i32`, [`Self::scroll_y`])
+    /// - `bytes[24..28]`: vertical track height (`i32`, see [`Self::track_height`])
     pub fn from_arc(raw: Arc<[u8]>) -> Self {
-        let scroll_x = if raw.len() >= 4 {
-            i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+        let (scroll_x, scroll_y) = if raw.len() >= 24 {
+            let sx = f64::from_le_bytes([
+                raw[4], raw[5], raw[6], raw[7], raw[8], raw[9], raw[10], raw[11],
+            ]);
+            let sx_i32 = if sx.is_finite() {
+                sx.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+            } else {
+                0
+            };
+            let sy = i32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
+            (sx_i32, sy)
         } else {
-            0
-        };
-        let scroll_y = if raw.len() >= 8 {
-            i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]])
-        } else {
-            0
+            let sx = if raw.len() >= 4 {
+                i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+            } else {
+                0
+            };
+            let sy = if raw.len() >= 8 {
+                i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]])
+            } else {
+                0
+            };
+            (sx, sy)
         };
         let zoom_x = (raw.len() >= 20).then(|| {
             f64::from_le_bytes([
@@ -862,6 +882,28 @@ impl PlaylistView {
             zoom_x,
             raw,
         }
+    }
+
+    /// Returns the exact floating-point horizontal scroll position (`f64` at `bytes[4..12]`) when `raw.len() >= 12`.
+    pub fn scroll_x_exact(&self) -> Option<f64> {
+        (self.raw.len() >= 12).then(|| {
+            f64::from_le_bytes([
+                self.raw[4],
+                self.raw[5],
+                self.raw[6],
+                self.raw[7],
+                self.raw[8],
+                self.raw[9],
+                self.raw[10],
+                self.raw[11],
+            ])
+        })
+    }
+
+    /// Returns the playlist vertical track height (`i32` at `bytes[24..28]`) when `raw.len() >= 28`.
+    pub fn track_height(&self) -> Option<i32> {
+        (self.raw.len() >= 28)
+            .then(|| i32::from_le_bytes([self.raw[24], self.raw[25], self.raw[26], self.raw[27]]))
     }
 }
 

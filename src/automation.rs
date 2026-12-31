@@ -264,7 +264,10 @@ pub fn parse_automation_data(
     (declared_points, points, remainder)
 }
 
-/// Decodes built-in `AutomationLfo` fields from `eid 234` header + trailing LFO block after `point_count` points.
+/// Decodes built-in `AutomationLfo` fields from `eid 234` header + trailing envelope/LFO block after `point_count` points.
+///
+/// Supports both real FL Studio 9-26 trailers (`tail[44..48]` sub-envelope point count followed by `count * 24` point bytes
+/// and 36-byte FL 9-10 or 40-byte FL 11-26 LFO fields) and synthetic 112-byte zero-initialized test trailers.
 pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<AutomationLfo> {
     let body_end =
         AUTOMATION_HEADER_BYTES.checked_add(point_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
@@ -277,6 +280,32 @@ pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<Automati
             .map(i32::from_le_bytes)
     };
     let tail = &bytes[body_end..];
+
+    // Real FL 9-26 layout: 44-byte envelope header, u32 sub-envelope point count at [44..48],
+    // `sub_env_count` * 24B inline points, then 36B (FL 9-10) or 40B (FL 11-26) LFO block.
+    if tail.len() >= 48 {
+        let sub_env_count = u32::from_le_bytes([tail[44], tail[45], tail[46], tail[47]]) as usize;
+        if (1..=4096).contains(&sub_env_count) {
+            let lfo_off =
+                48usize.checked_add(sub_env_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+            if tail.len() >= lfo_off + 36 {
+                let v = &tail[lfo_off..];
+                return Some(AutomationLfo {
+                    amount: i32_at(bytes, 4)?,
+                    mode: bytes[8],
+                    flags: v[0],
+                    switch: i32_at(v, 4)?,
+                    speed: i32_at(v, 20)?,
+                    tension: i32_at(v, 24)?,
+                    skew: i32_at(v, 28)?,
+                    pulse_width: i32_at(v, 32)?,
+                    phase: i32_at(v, 36).unwrap_or(0),
+                });
+            }
+        }
+    }
+
+    // Fallback for synthetic zero-initialized 112-byte trailers where sub_env_count == 0.
     if tail.len() < 12 {
         return None;
     }
@@ -321,6 +350,7 @@ impl AutomationClip {
             raw_data: Arc::from(Vec::new()),
         };
         clip.raw_data = Arc::from(clip.to_bytes());
+        clip.lfo = parse_automation_lfo(&clip.raw_data, clip.points.len());
         clip
     }
 
