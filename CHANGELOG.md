@@ -27,10 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Automation clips, interpolation curves, tension, LFO parameters, automation links (`eid 225`/`216`), and remote controller links.
   - Native plugin names and `Fruity Wrapper` TLV metadata (`wrapped_name`, `wrapped_path`, `plugin_uid`) with zero-copy `Arc<[u8]>` preservation of proprietary plugin states.
 - **Lossless Writing, Typed Editing & Project Creation (`writer`, `WriteOptions`)**:
-  - Lossless byte-for-byte round-trip (`Project::to_bytes`, `write_to`, `write_file`) verified against unmodified real FL Studio projects.
+  - Lossless byte-for-byte round-trip (`Project::to_bytes`, `write_to`, `write_file`) with single-allocation `serialize_stream` pre-sizing (`~24 ms` / `~3.3 GiB/s` on an `80 MiB` FLP).
   - Non-destructive semantic patching for tempo, metadata, markers, channels, pattern notes/controllers, playlist arrangements/items, mixer inserts/sends/slots, automations, and links while leaving untouched events and opaque plugin blobs intact.
-  - Programmatic project builder (`Project::new`, `Project::new_for_series`, `Project::new_for_version`) supporting `Fl10` through `Fl2026`.
-  - Safe overwrite protection (`allow_overwrite: false` by default via `create_new(true)`), unique atomic sibling temp staging (`sync_all` + `rename`) when `allow_overwrite: true`, `WriteOptions` bounds checks, and explicit `OpenFlpError::UnsupportedWrite` errors for unsafe opaque mutations.
+  - Programmatic project builder (`Project::new`, `Project::new_for_series`, `Project::new_for_version`) supporting `Fl10` through `Fl2026`, plus `Project::set_song_mode` and automatic Song mode (`loop_active = true`) when placing playlist clips on newly created projects.
+  - Safe overwrite protection (`allow_overwrite: false` by default via `create_new(true)`), unique atomic sibling temp staging (`sync_all` + `rename`) when `allow_overwrite: true`, `WriteOptions` bounds checks, and explicit `OpenFlpError::UnsupportedWrite` errors for unsafe opaque mutations (`PluginData`/`FruityWrapperInfo`, `remote_links`, `init_controls`, `unknown_events`, cross-era `FormatProfile` mutation).
 - **Tooling, Examples, CI & Benchmarks**:
   - Optional `serde` feature for JSON export (`dump_json`), CLI inspector (`inspect_flp`), write/edit demo (`write_demo`), read-only corpus validator (`validate_corpus`), and throughput benchmarks (`parse_benchmark`).
   - Standalone Python reverse-engineering and differential test suite under `python/` (`pytest`, dev-only; zero runtime dependency).

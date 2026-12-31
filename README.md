@@ -6,6 +6,7 @@
 
 Read, inspect, edit, and create `.flp` projects through a typed, standalone Rust API.
 
+[![CI](https://github.com/kiammota/openflp/actions/workflows/ci.yml/badge.svg)](https://github.com/kiammota/openflp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](#requirements)
 [![Unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#safety)
@@ -221,9 +222,9 @@ openflp/
 
 - **Corpus validation + lossless round-trip** (`validate_corpus --release --roundtrip`): `1,394 / 1,394` user `.flp` files (`12,856.43 MiB`, `4,587,023` events) in `29.174s` (`440.7 MiB/s`), plus `44/44` primary and `63/63` diverse backup controlled edits and `107/107` isolated single-field edits.
 - **Throughput (`cargo bench`)**:
-  - `small` (`3,342 B`, 64 notes): `raw=2796.8 MiB/s`, `read=644.6 MiB/s`, `lossless_w=671.1 MiB/s`, `edit_w=474.0 MiB/s`, `rt=388.8 MiB/s`, `create_w=4.948 ms` (250 iters)
-  - `medium` (`94,808 B`, 2k notes): `raw=13446.8 MiB/s`, `read=464.1 MiB/s`, `lossless_w=456.8 MiB/s`, `edit_w=398.7 MiB/s`, `rt=259.3 MiB/s`, `create_w=9.453 ms` (50 iters)
-  - `large` (`755,064 B`, 20k notes): `raw=3760.5 MiB/s`, `read=812.0 MiB/s`, `lossless_w=614.1 MiB/s`, `edit_w=574.8 MiB/s`, `rt=396.9 MiB/s`, `create_w=13.211 ms` (15 iters)
+  - `small` (`3,342 B`, 64 notes): `raw=2973.1 MiB/s`, `read=784.7 MiB/s`, `lossless_w=814.1 MiB/s`, `edit_w=516.2 MiB/s`, `rt=308.0 MiB/s`, `create_w=4.260 ms` (250 iters)
+  - `medium` (`94,808 B`, 2k notes): `raw=14374.6 MiB/s`, `read=590.7 MiB/s`, `lossless_w=435.2 MiB/s`, `edit_w=420.1 MiB/s`, `rt=283.9 MiB/s`, `create_w=7.164 ms` (50 iters)
+  - `large` (`755,064 B`, 20k notes): `raw=3924.6 MiB/s`, `read=799.0 MiB/s`, `lossless_w=855.7 MiB/s`, `edit_w=722.5 MiB/s`, `rt=514.6 MiB/s`, `create_w=10.910 ms` (15 iters)
 
 Run the benchmarks locally for your own measurements.
 

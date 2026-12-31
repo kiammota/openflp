@@ -43,7 +43,7 @@ Varint decoding (`read_varint`) rejects encodings longer than 5 bytes or overflo
 - `max_event_payload_bytes` (default `256 MiB`)
 - `max_events` (default `2_000_000`)
 
-Direct partial mutation of opaque plugin blobs (`PluginState::state`) or parsed `FruityWrapperInfo` without updating `state` is rejected with `OpenFlpError::UnsupportedWrite`.
+Direct partial mutation of opaque plugin blobs (`PluginState::state`), parsed `FruityWrapperInfo` without updating `state`, derived `unknown_events`/`init_controls`, read-only `remote_links`, or cross-era `FormatProfile` fields on an existing project is rejected explicitly with `OpenFlpError::UnsupportedWrite`.
 
 ### Platform Atomic Write Guarantees & Limitations
 

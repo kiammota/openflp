@@ -33,8 +33,31 @@
 - **Controlled semantic edits verification**: All **44 / 44** primary non-backup projects plus **63 / 63** diverse backup projects (covering **27** distinct `(version, markers, automation_links, sends, >10 slots, wrapper)` feature profiles) passed controlled simultaneous edits (BPM, channel volume/pan/name, pattern note pitch/velocity, playlist clip position/length, mixer insert volume/pan/stereo separation, and automation point values) with exact re-parse parity, preserved uncataloged events/opaque plugins, and second-pass round-trip idempotency. All **107 / 107** tested projects also passed isolated single-field BPM mutation with every non-tempo raw event preserved identically in order and bytes.
 - **Real FL Studio `FL64.exe` (`26.1.7.5654`) verification**:
   - `Project::new()` (`00_created_demo.flp` -> `589,082 B` WAV), edited `Empty.flp` (`312,316 B` WAV), and **3** edited FL 25/26 user projects without interactive VST/missing-sample dialogs rendered cleanly via `/R /Ewav` with `exit = 0`.
-  - Differential WAV verification on generated projects confirmed FL Studio's engine honors OpenFLP-written tempo (`120 BPM` `3.479s` vs `240 BPM` `2.727s`) and channel volume (`1.0` `rms=0.22662` vs `0.25` `rms=0.01867`).
+  - Differential WAV verification on generated Song-mode projects (`info.loop_active = true`) confirmed FL Studio's engine honors OpenFLP-written:
+    - **Tempo**: `120 BPM` (`3.479s`) vs `240 BPM` (`2.727s`)
+    - **Channel volume**: `1.0` (`rms=0.22662`) vs `0.25` (`rms=0.01867`)
+    - **Mixer Insert 1 fader volume**: `1.0` (`rms=0.22662`, `peak=0.7141`) vs `0.15` (`rms=0.00987`, `peak=0.0309`)
+    - **Playlist clip start position (`PPQ=96`, `120 BPM`)**: `pos=0` (`onset=0.000s`, `dur=3.479s`) vs `pos=384` (`onset=2.000s`, `dur=5.479s`)
+    - **Pattern note pitch**: MIDI key `60` (`dur=3.479s`, `zc_0.5s=52`) vs MIDI key `72` (`dur=2.495s`, `zc_0.5s=102`)
   - Projects containing interactive third-party VST prompts or missing assets stall headless `/R /Ewav` identically on both unmodified originals and edited copies and require interactive GUI opening.
+
+---
+
+## Differential Benchmark vs. PyFLP (`2.2.1` & `pyflp-community 2.4.1`)
+
+Clean-room black-box comparison executed under isolated virtual environments (`pyflp 2.2.1` on Python `3.11.9` and `pyflp-community 2.4.1` on Python `3.14.3`, both GPL-3.0) against `openflp 0.1.0` (release build, MIT) on identical files (`9` synthetic historical versions `Fl10`–`Fl2026.2`, FL 2026 `Empty.flp`, and the `44` primary user projects):
+
+| Metric | `openflp 0.1.0` | `pyflp-community 2.4.1` (GPL-3.0) | `pyflp 2.2.1` (original, GPL-3.0) |
+| --- | --- | --- | --- |
+| Historical synthetic eras (`10.0.9`–`26.2.0.0`, 9 files) | `9/9` parse, **`9/9` byte-exact round-trip** | `9/9` parse, `7/9` exact round-trip (`FL 10`/`11` `-105 B`) | `0/9` (`TypeError` on `EventEnum` under Python `3.11`/`3.14`) |
+| `Empty.flp` (`46.4 KB`, `24.2.99.4720`) read / write | **`0.140 ms` / `0.121 ms`** (`exact_rt=True`) | `139.46 ms` / `114.69 ms` (`exact_rt=True`) | Fails (`EventEnum`) |
+| Primary corpus (`44` real FL `25.1`–`26.1` files) | **`44/44` parse & `44/44` exact round-trip in `0.586s`** | `44/44` parse & `44/44` exact round-trip in `10.21s` | Fails (`EventEnum`) |
+| `80.17 MiB` real project read / write / `PeakWorkingSetSize` | **`26.52 ms` / `24.15 ms`** (`245.4 MiB` peak incl. I/O) | `251.86 ms` / `265.19 ms` (`200.7 MiB` read, `292.2 MiB` save) | Fails (`EventEnum`) |
+| FL `26.1.7` `/R /Ewav` after `Empty.flp` tempo edit | `exit=0` (`312,316 B` WAV) | `exit=0` (`312,288 B` WAV) | N/A |
+| Empty/trailing pattern block surfacing (`26.1.x` tests) | Exposes all blocks (`2`/`2` and `12`/`12`) | Filters/omits trailing unpopulated patterns (`1`/`2` and `7`/`12`) | N/A |
+| Native FL plugin parameter decoding | Preserves `eid 213` verbatim (`Arc<[u8]>`) | Provides typed decoders for several native FL plugins | Partial typed decoders (when running on older Python/deps) |
+
+Summary: `openflp` outperforms `pyflp-community` in latency (`~10x–996x` read, `~11x–948x` write), save peak memory on `80 MiB` files (`245.4 MiB` vs `292.2 MiB`), lossless preservation on FL `10`/`11`, and complete pattern-block visibility, while `pyflp-community` currently decodes internal parameters of some native FL Studio plugins that `openflp 0.1.0` intentionally preserves as opaque binary blobs.
 
 ---
 
