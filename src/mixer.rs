@@ -387,8 +387,15 @@ pub(crate) fn apply_mixer_param_records(
             continue;
         }
 
-        let Some((insert_idx, slot_idx)) = rec.mixer_location_with_base(mixer_place_base) else {
+        let Some((stored_insert, slot_idx)) = rec.mixer_location_with_base(mixer_place_base) else {
             continue;
+        };
+        // FL stores the trailing Current insert at place 501, independently
+        // of the number of visible inserts in the project.
+        let insert_idx = if stored_insert == 501 && mixer.inserts.len() > 1 {
+            mixer.inserts.len() - 1
+        } else {
+            stored_insert
         };
         if !is_legacy_base && u32::from(place) == PROJECT_PLACE {
             continue;

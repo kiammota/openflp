@@ -560,3 +560,22 @@ fn real_automation_with_empty_envelope_reads_and_writes_lfo() {
         Some(lfo)
     );
 }
+
+#[test]
+fn current_mixer_insert_uses_the_reserved_parameter_place() {
+    let mut w = FlpWriter::new(192, 0);
+    w.ansi(199, "26.2.0");
+    w.u16(103, 3);
+    for _ in 0..3 {
+        w.u8(42, 0);
+        w.var(236, &[0; 12]);
+        w.var(235, &[0]);
+    }
+    let mut parameters = Vec::new();
+    parameters.extend_from_slice(&0u32.to_le_bytes());
+    parameters.extend_from_slice(&(((0x7000u32 + 501 * 64) << 16) | 0x1fc0).to_le_bytes());
+    parameters.extend_from_slice(&8000i32.to_le_bytes());
+    w.var(225, &parameters);
+    let project = Project::from_bytes(&w.finish()).unwrap();
+    assert_eq!(project.mixer.inserts[2].volume_raw, Some(8000));
+}
