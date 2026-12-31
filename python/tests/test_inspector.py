@@ -123,3 +123,28 @@ def test_batch_folder_and_rust_differential(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
     cmp_res = compare_with_rust(f1, repo_root)
     assert cmp_res["match"], cmp_res["mismatches"]
+
+
+def test_python_parses_rust_created_flp_with_differential_parity(tmp_path: Path) -> None:
+    import subprocess
+
+    out_flp = tmp_path / "rust_created.flp"
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        ["cargo", "run", "--quiet", "--example", "write_demo", "--", str(out_flp)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out_flp.exists(), proc.stderr
+    insp = inspect_bytes(out_flp.read_bytes())
+    summary = insp.summary_dict()
+    assert summary["tempo_bpm"] == pytest.approx(132.0)
+    assert summary["channels"][0]["name"] == "Kick"
+    assert summary["patterns"][0]["note_count"] == 4
+    assert summary["automations"][0]["point_count"] == 2
+
+    cmp_res = compare_with_rust(out_flp, repo_root)
+    assert cmp_res["match"], cmp_res["mismatches"]
+

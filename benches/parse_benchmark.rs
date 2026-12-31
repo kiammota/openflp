@@ -1,7 +1,8 @@
-//! Zero-dependency benchmark for `openflp` binary event scanning and full semantic parsing.
+//! Zero-dependency benchmark measuring FLP read, lossless write, edited write, creation, and round-trip throughput.
 
 use std::time::Instant;
 
+use openflp::patterns::Note;
 use openflp::{parse_event_stream, FlpContainer, ParseLimits, Project};
 
 fn build_benchmark_flp(channel_count: u16, note_count: usize, playlist_items: usize) -> Vec<u8> {
@@ -81,7 +82,14 @@ fn push_var_event(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
-fn bench_case(label: &str, bytes: &[u8], iters: usize) {
+fn bench_case(
+    label: &str,
+    bytes: &[u8],
+    ch_cnt: u16,
+    note_cnt: usize,
+    pl_cnt: usize,
+    iters: usize,
+) {
     let limits = ParseLimits::default();
     let t0 = Instant::now();
     for _ in 0..iters {
@@ -98,14 +106,63 @@ fn bench_case(label: &str, bytes: &[u8], iters: usize) {
     }
     let dt_sem = t1.elapsed();
 
+    let parsed = Project::from_bytes(bytes).unwrap();
+    let t2 = Instant::now();
+    for _ in 0..iters {
+        let out = parsed.to_bytes().unwrap();
+        std::hint::black_box(out.len());
+    }
+    let dt_lossless = t2.elapsed();
+
+    let mut edited = Project::from_bytes(bytes).unwrap();
+    edited.set_tempo_bpm(136.0).unwrap();
+    let t3 = Instant::now();
+    for _ in 0..iters {
+        let out = edited.to_bytes().unwrap();
+        std::hint::black_box(out.len());
+    }
+    let dt_edited = t3.elapsed();
+
+    let t4 = Instant::now();
+    for _ in 0..iters {
+        let p = Project::from_bytes(bytes).unwrap();
+        let out = p.to_bytes().unwrap();
+        std::hint::black_box(out.len());
+    }
+    let dt_rt = t4.elapsed();
+
+    let mut created = Project::new();
+    for i in 0..ch_cnt {
+        created.add_sampler_channel(format!("Ch {i}"), None);
+    }
+    let pat = created.add_pattern("Main");
+    for i in 0..note_cnt {
+        created
+            .add_note(pat, Note::new(0, 60, (i as u32) * 24, 24))
+            .unwrap();
+    }
+    for i in 0..pl_cnt {
+        created
+            .add_playlist_pattern_clip(0, pat, (i as i32) * 96, 96, 1)
+            .unwrap();
+    }
+    let t5 = Instant::now();
+    for _ in 0..iters {
+        let out = created.to_bytes().unwrap();
+        std::hint::black_box(out.len());
+    }
+    let dt_created = t5.elapsed();
+
     let mb_total = (bytes.len() * iters) as f64 / (1024.0 * 1024.0);
     println!(
-        "{label:18} | size={:7} B | iters={iters:4} | raw={:8.3} ms ({:7.1} MiB/s) | full={:8.3} ms ({:7.1} MiB/s)",
+        "{label:18} | size={:7} B | iters={iters:4} | raw={:6.1} MiB/s | read={:6.1} MiB/s | lossless_w={:6.1} MiB/s | edit_w={:6.1} MiB/s | rt={:6.1} MiB/s | create_w={:7.3} ms",
         bytes.len(),
-        dt_raw.as_secs_f64() * 1000.0,
         mb_total / dt_raw.as_secs_f64(),
-        dt_sem.as_secs_f64() * 1000.0,
         mb_total / dt_sem.as_secs_f64(),
+        mb_total / dt_lossless.as_secs_f64(),
+        mb_total / dt_edited.as_secs_f64(),
+        mb_total / dt_rt.as_secs_f64(),
+        dt_created.as_secs_f64() * 1000.0,
     );
 }
 
@@ -114,7 +171,7 @@ fn main() {
     let medium = build_benchmark_flp(64, 2000, 500);
     let large = build_benchmark_flp(256, 20_000, 3_000);
 
-    bench_case("small (64 notes)", &small, 500);
-    bench_case("medium (2k notes)", &medium, 100);
-    bench_case("large (20k notes)", &large, 25);
+    bench_case("small (64 notes)", &small, 8, 64, 16, 250);
+    bench_case("medium (2k notes)", &medium, 64, 2000, 500, 50);
+    bench_case("large (20k notes)", &large, 256, 20_000, 3_000, 15);
 }

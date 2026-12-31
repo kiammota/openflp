@@ -30,3 +30,17 @@ To guard against truncated, malformed, or adversarial `.flp` inputs, `ParseLimit
 - `max_records_per_event` (default `2_000_000`)
 
 Varint decoding (`read_varint`) rejects encodings longer than 5 bytes or overflowing `u32`/`usize`, and `#![forbid(unsafe_code)]` is enforced crate-wide.
+
+---
+
+## 3. Write Limits & Overwrite Protection (`WriteOptions`)
+
+`WriteOptions` enforces resource bounds and file safety when serializing `.flp` files:
+
+- `allow_overwrite` (`false` by default — `Project::write_file` refuses to overwrite existing files via `create_new(true)`; enabling `allow_overwrite: true` uses atomic temp-file write + `sync_all` + `rename`)
+- `max_file_bytes` (default `512 MiB`)
+- `max_data_chunk_bytes` (default `512 MiB`, also bounded by `u32::MAX` chunk headers)
+- `max_event_payload_bytes` (default `256 MiB`)
+- `max_events` (default `2_000_000`)
+
+Direct partial mutation of opaque plugin blobs (`PluginState::state`) or parsed `FruityWrapperInfo` without updating `state` is rejected with `OpenFlpError::UnsupportedWrite`.

@@ -26,9 +26,14 @@ fn collect_flps(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    let roots: Vec<String> = env::args().skip(1).collect();
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let roundtrip = raw_args.iter().any(|a| a == "--roundtrip");
+    let roots: Vec<String> = raw_args
+        .into_iter()
+        .filter(|a| a != "--roundtrip")
+        .collect();
     if roots.is_empty() {
-        eprintln!("Usage: cargo run --release --example validate_corpus -- <dir1> [dir2 ...]");
+        eprintln!("Usage: cargo run --release --example validate_corpus -- [--roundtrip] <dir1> [dir2 ...]");
         process::exit(2);
     }
 
@@ -40,6 +45,8 @@ fn main() {
 
     let started = Instant::now();
     let mut ok = 0usize;
+    let mut rt_ok = 0usize;
+    let mut rt_failed = Vec::new();
     let mut failed = Vec::new();
     let mut total_bytes = 0u64;
     let mut total_events = 0usize;
@@ -47,10 +54,17 @@ fn main() {
     let mut partial_remainders = 0usize;
 
     for path in &files {
-        if let Ok(meta) = fs::metadata(path) {
-            total_bytes += meta.len();
-        }
-        match openflp::Project::open(path) {
+        let orig_bytes = match fs::read(path) {
+            Ok(b) => {
+                total_bytes += b.len() as u64;
+                b
+            }
+            Err(err) => {
+                failed.push((path.display().to_string(), err.to_string()));
+                continue;
+            }
+        };
+        match openflp::Project::from_bytes(&orig_bytes) {
             Ok(proj) => {
                 ok += 1;
                 total_events += proj.raw_events().len();
@@ -61,6 +75,31 @@ fn main() {
                     .iter()
                     .filter(|d| d.code == openflp::DiagnosticCode::PartialRecordRemainder)
                     .count();
+                if roundtrip {
+                    match proj.to_bytes() {
+                        Ok(written) if written == orig_bytes => {
+                            rt_ok += 1;
+                        }
+                        Ok(written) => {
+                            let diff_at = written
+                                .iter()
+                                .zip(orig_bytes.iter())
+                                .position(|(a, b)| a != b)
+                                .unwrap_or(written.len().min(orig_bytes.len()));
+                            rt_failed.push((
+                                path.display().to_string(),
+                                format!(
+                                    "byte mismatch at {diff_at:#x} (orig={} written={})",
+                                    orig_bytes.len(),
+                                    written.len()
+                                ),
+                            ));
+                        }
+                        Err(err) => {
+                            rt_failed.push((path.display().to_string(), err.to_string()));
+                        }
+                    }
+                }
             }
             Err(err) => {
                 failed.push((path.display().to_string(), err.to_string()));
@@ -86,11 +125,20 @@ fn main() {
         "Parsed OK: {ok} | Failed: {} | PartialRecordRemainder diags: {partial_remainders}",
         failed.len()
     );
+    if roundtrip {
+        println!(
+            "Lossless Round-Trip byte-identical: {rt_ok}/{ok} | Mismatched: {}",
+            rt_failed.len()
+        );
+        for (p, e) in rt_failed.iter().take(20) {
+            println!("  RT FAIL: {p} -> {e}");
+        }
+    }
     println!("By version series: {by_series:?}");
     for (p, e) in failed.iter().take(20) {
         println!("  FAIL: {p} -> {e}");
     }
-    if !failed.is_empty() {
+    if !failed.is_empty() || !rt_failed.is_empty() {
         process::exit(1);
     }
 }

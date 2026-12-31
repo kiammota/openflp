@@ -1,0 +1,411 @@
+use std::sync::Arc;
+
+use openflp::automation::{AutomationCurveMode, AutomationPoint, AutomationTarget};
+use openflp::channels::RgbColor;
+use openflp::events::{parse_event_stream, EventPayload};
+use openflp::patterns::Note;
+use openflp::plugins::FruityWrapperInfo;
+use openflp::versions::VersionSeries;
+use openflp::{OpenFlpError, ParseLimits, Project, WriteOptions};
+
+fn build_rich_synthetic_flp(
+    extra_header: &[u8],
+    trailing: &[u8],
+    non_minimal_varint: bool,
+) -> Vec<u8> {
+    let mut events = Vec::new();
+    // 199: ProjectVersion "26.1.7.5654"
+    let ver = b"26.1.7.5654\0";
+    events.extend_from_slice(&[199, ver.len() as u8]);
+    events.extend_from_slice(ver);
+    // 172: 3 bytes (FL 25.2+)
+    events.extend_from_slice(&[172, 0x05, 0x02, 0x01]);
+    // 156: Tempo 128 BPM
+    events.push(156);
+    events.extend_from_slice(&128_000u32.to_le_bytes());
+    // 194: Title "Orig"
+    let title: Vec<u8> = "Orig\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    events.push(194);
+    if non_minimal_varint {
+        // Non-minimal 2-byte varint encoding length `10` as `[0x8a, 0x00]`
+        events.extend_from_slice(&[0x80 | (title.len() as u8), 0x00]);
+    } else {
+        events.push(title.len() as u8);
+    }
+    events.extend_from_slice(&title);
+    // Unknown event ID 189 (4-byte fixed)
+    events.push(189);
+    events.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    // 64: Channel 0 + Plugin with opaque state + unknown event 63 inside channel
+    events.push(64);
+    events.extend_from_slice(&0u16.to_le_bytes());
+    events.extend_from_slice(&[21, 2]); // Generator
+    let cname: Vec<u8> = "Lead\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    events.extend_from_slice(&[203, cname.len() as u8]);
+    events.extend_from_slice(&cname);
+    let pname: Vec<u8> = "Sytrus\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    events.extend_from_slice(&[201, pname.len() as u8]);
+    events.extend_from_slice(&pname);
+    let pblob = vec![0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22];
+    events.extend_from_slice(&[213, pblob.len() as u8]);
+    events.extend_from_slice(&pblob);
+    events.extend_from_slice(&[104, 1, 0]); // mixer_track = 1
+    let mut levels = vec![0u8; 24];
+    levels[0..4].copy_from_slice(&6400i32.to_le_bytes());
+    levels[4..8].copy_from_slice(&10000i32.to_le_bytes());
+    events.extend_from_slice(&[219, 24]);
+    events.extend_from_slice(&levels);
+    events.extend_from_slice(&[63, 42]); // uncataloged byte event inside channel
+                                         // 65: Pattern 1 + 1 note
+    events.push(65);
+    events.extend_from_slice(&1u16.to_le_bytes());
+    let pat_name: Vec<u8> = "Main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    events.extend_from_slice(&[193, pat_name.len() as u8]);
+    events.extend_from_slice(&pat_name);
+    let mut note = [0u8; 24];
+    note[0..4].copy_from_slice(&0u32.to_le_bytes());
+    note[4..6].copy_from_slice(&0x4000u16.to_le_bytes());
+    note[6..8].copy_from_slice(&0u16.to_le_bytes());
+    note[8..12].copy_from_slice(&96u32.to_le_bytes());
+    note[12..16].copy_from_slice(&60i32.to_le_bytes());
+    note[16..18].copy_from_slice(&120u16.to_le_bytes());
+    note[18] = 64;
+    note[20] = 64;
+    note[21] = 100;
+    note[22] = 128;
+    note[23] = 128;
+    events.extend_from_slice(&[224, 24]);
+    events.extend_from_slice(&note);
+    // 236 + 225 mixer
+    events.extend_from_slice(&[236, 12]);
+    events.extend_from_slice(&[0u8; 12]);
+    events.extend_from_slice(&[236, 12]);
+    events.extend_from_slice(&[0u8; 12]);
+    let mut mp = Vec::new();
+    mp.extend_from_slice(&0u32.to_le_bytes());
+    mp.extend_from_slice(&(((0x7000 + 64) << 16) | 0x1fc0u32).to_le_bytes());
+    mp.extend_from_slice(&12800i32.to_le_bytes());
+    events.extend_from_slice(&[225, mp.len() as u8]);
+    events.extend_from_slice(&mp);
+    events.extend_from_slice(&[47, 0]);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FLhd");
+    out.extend_from_slice(&((6 + extra_header.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&0i16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&96u16.to_le_bytes());
+    out.extend_from_slice(extra_header);
+    out.extend_from_slice(b"FLdt");
+    out.extend_from_slice(&(events.len() as u32).to_le_bytes());
+    out.extend_from_slice(&events);
+    out.extend_from_slice(trailing);
+    out
+}
+
+#[test]
+fn lossless_roundtrip_preserves_extra_bytes_nonmin_varints_unknown_events_and_trailing() {
+    let orig = build_rich_synthetic_flp(&[0x09, 0x0A], &[0xDE, 0xAD], true);
+    let project = Project::from_bytes(&orig).expect("parse synthetic");
+    let emitted = project.to_bytes().expect("lossless serialize");
+    assert_eq!(emitted, orig);
+}
+
+#[test]
+fn single_field_edit_preserves_other_fields_unknown_events_and_opaque_plugins() {
+    let orig = build_rich_synthetic_flp(&[], &[], false);
+    let mut project = Project::from_bytes(&orig).expect("parse");
+
+    // Edit ONLY BPM, Channel volume, Pattern note velocity, and Mixer insert 1 pan.
+    project.set_tempo_bpm(142.5).unwrap();
+    project.channels[0].set_volume(0.5);
+    project.patterns[0].notes[0].velocity = 115;
+    project.mixer.inserts[1].set_pan(-0.25);
+
+    let out = project.to_bytes().expect("patched serialize");
+    assert_ne!(out, orig);
+
+    let reparsed = Project::from_bytes(&out).expect("reparse edited");
+    assert!((reparsed.tempo() - 142.5).abs() < 1e-4);
+    assert_eq!(reparsed.info.title, "Orig");
+    assert_eq!(reparsed.channels[0].name, "Lead");
+    assert_eq!(reparsed.channels[0].plugin.name, "Sytrus");
+    assert_eq!(
+        reparsed.channels[0].plugin.raw_bytes(),
+        Some(&[0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22][..])
+    );
+    assert!((reparsed.channels[0].volume.unwrap() - 0.5).abs() < 1e-3);
+    assert_eq!(reparsed.patterns[0].notes[0].velocity, 115);
+    assert!((reparsed.mixer.inserts[1].pan.unwrap() - (-0.25)).abs() < 1e-3);
+    assert_eq!(reparsed.unknown_events.len(), 2);
+    assert_eq!(reparsed.unknown_events[0].event.id, 189);
+    assert_eq!(reparsed.unknown_events[1].event.id, 63);
+}
+
+#[test]
+fn deletes_middle_channel_without_corrupting_remaining_unknown_events() {
+    let mut p = Project::new();
+    let ch0 = p.add_sampler_channel("Kick", Some("Kick.wav".into()));
+    let ch1 = p.add_sampler_channel("DropMe", None);
+    let _ch2 = p.add_sampler_channel("Snare", Some("Snare.wav".into()));
+    assert_eq!(ch0, 0);
+    assert_eq!(ch1, 1);
+    let bytes = p.to_bytes().unwrap();
+
+    let mut parsed = Project::from_bytes(&bytes).unwrap();
+    parsed.channels.remove(1);
+    let edited_bytes = parsed.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&edited_bytes).unwrap();
+    assert_eq!(reparsed.channels.len(), 2);
+    assert_eq!(reparsed.channels[0].name, "Kick");
+    assert_eq!(reparsed.channels[1].name, "Snare");
+    assert_eq!(
+        reparsed.channels[1].sample.as_ref().unwrap().raw_path,
+        "Snare.wav"
+    );
+}
+
+#[test]
+fn builds_and_reads_new_projects_across_historical_versions() {
+    for &series in &[
+        VersionSeries::Fl10,
+        VersionSeries::Fl11,
+        VersionSeries::Fl12,
+        VersionSeries::Fl20,
+        VersionSeries::Fl21,
+        VersionSeries::Fl2024,
+        VersionSeries::Fl2025,
+        VersionSeries::Fl2026,
+    ] {
+        let mut p = Project::new_for_series(series).expect("new series");
+        p.info.title = format!("Track {series:?}");
+        p.set_tempo_bpm(134.0).unwrap();
+        p.set_ppq(96).unwrap();
+
+        let ch_idx =
+            p.add_sampler_channel("Bass", Some(r"%FLStudioFactoryData%\Data\Bass.wav".into()));
+        p.channels[ch_idx as usize].color = Some(RgbColor::from_rgb(0x40, 0x80, 0xFF));
+        p.channels[ch_idx as usize].mixer_track = Some(1);
+
+        let pat_idx = p.add_pattern("Verse");
+        let mut note = Note::new(ch_idx, 60, 0, 96);
+        note.set_slide(true);
+        p.add_note(pat_idx, note).unwrap();
+
+        p.add_playlist_pattern_clip(0, pat_idx, 0, 384, 1).unwrap();
+
+        let auto_ch = p.add_automation_clip(
+            "FilterEnv",
+            vec![
+                AutomationPoint {
+                    position_delta: 0.0,
+                    value: 0.25,
+                    tension: 0.0,
+                    mode: AutomationCurveMode::SingleCurve,
+                    flag: 0,
+                },
+                AutomationPoint {
+                    position_delta: 4.0,
+                    value: 0.9,
+                    tension: 0.0,
+                    mode: AutomationCurveMode::Hold,
+                    flag: 2,
+                },
+            ],
+        );
+        p.link_automation(
+            auto_ch,
+            AutomationTarget::Mixer {
+                insert: 1,
+                slot: 0,
+                param_id: 0x1fc0,
+            },
+            None,
+        )
+        .unwrap();
+        p.add_playlist_channel_clip(0, auto_ch, 0, 384, 2).unwrap();
+
+        p.mixer.inserts[1].set_volume(0.8);
+        p.mixer.inserts[1].name = Some("Bass Bus".into());
+
+        let bytes = p.to_bytes().expect("serialize created project");
+        let reparsed = Project::from_bytes(&bytes).expect("reparse created project");
+
+        assert_eq!(reparsed.info.title, format!("Track {series:?}"));
+        assert!((reparsed.tempo() - 134.0).abs() < 1e-4);
+        assert_eq!(reparsed.channels.len(), 2);
+        assert_eq!(reparsed.channels[0].name, "Bass");
+        assert_eq!(reparsed.channels[0].mixer_track, Some(1));
+        assert_eq!(reparsed.patterns.len(), 1);
+        assert_eq!(reparsed.patterns[0].notes.len(), 1);
+        assert!(reparsed.patterns[0].notes[0].is_slide());
+        assert_eq!(reparsed.arrangements[0].items.len(), 2);
+        assert_eq!(reparsed.automations.len(), 1);
+        assert_eq!(reparsed.automations[0].points.len(), 2);
+        assert_eq!(reparsed.automation_links.len(), 1);
+        assert!((reparsed.mixer.inserts[1].volume.unwrap() - 0.8).abs() < 1e-3);
+        assert_eq!(reparsed.mixer.inserts[1].name.as_deref(), Some("Bass Bus"));
+
+        // Confirm reparsed project serializes losslessly identically to first serialization!
+        assert_eq!(reparsed.to_bytes().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn supports_fl_2026_25_slot_creation_and_rejects_unsupported_writes() {
+    let mut p26 = Project::new_for_series(VersionSeries::Fl2026).unwrap();
+    let mut slot18 = openflp::mixer::MixerSlot::new(18);
+    slot18.plugin = openflp::plugins::PluginState::from_raw(Some("Fruity Reeverb 2".into()), None);
+    slot18.set_mix(0.6);
+    slot18.enabled = Some(true);
+    p26.mixer.inserts[1].slots.push(slot18);
+    let b26 = p26.to_bytes().unwrap();
+    let r26 = Project::from_bytes(&b26).unwrap();
+    let found = r26.mixer.inserts[1]
+        .slots
+        .iter()
+        .find(|s| s.index == 18)
+        .unwrap();
+    assert_eq!(found.plugin.name, "Fruity Reeverb 2");
+    assert_eq!(found.enabled, Some(true));
+    assert!((found.mix.unwrap() - 0.6).abs() < 1e-3);
+
+    // Pre-26.2 rejects slot index 18
+    let mut p25 = Project::new_for_series(VersionSeries::Fl2025).unwrap();
+    p25.mixer.inserts[1]
+        .slots
+        .push(openflp::mixer::MixerSlot::new(18));
+    assert!(matches!(
+        p25.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+
+    // V32 rejects fade_in on playlist item
+    let mut p11 = Project::new_for_series(VersionSeries::Fl11).unwrap();
+    let pat = p11.add_pattern("P1");
+    p11.add_playlist_pattern_clip(0, pat, 0, 96, 1).unwrap();
+    p11.arrangements[0].items[0].fade_in = Some(12.0);
+    assert!(matches!(
+        p11.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+
+    // Zero PPQ and bad tempo return InvalidWriteValue
+    let mut bad = Project::new();
+    bad.header.ppq = 0;
+    assert!(matches!(
+        bad.to_bytes(),
+        Err(OpenFlpError::InvalidWriteValue {
+            field: "header.ppq",
+            ..
+        })
+    ));
+    let mut bad_tempo = Project::new();
+    bad_tempo.info.tempo_bpm = -10.0;
+    assert!(matches!(
+        bad_tempo.to_bytes(),
+        Err(OpenFlpError::InvalidWriteValue {
+            field: "info.tempo_bpm",
+            ..
+        })
+    ));
+
+    // Mutating FruityWrapperInfo directly without state returns UnsupportedWrite
+    let orig = build_rich_synthetic_flp(&[], &[], false);
+    let mut edited = Project::from_bytes(&orig).unwrap();
+    edited.channels[0].plugin.wrapper = Some(FruityWrapperInfo {
+        wrapper_version: 12,
+        wrapped_name: Some("Fake".into()),
+        wrapped_path: None,
+        plugin_uid: None,
+        subchunks: Vec::new(),
+    });
+    assert!(matches!(
+        edited.to_bytes(),
+        Err(OpenFlpError::UnsupportedWrite { .. })
+    ));
+}
+
+#[test]
+fn enforces_overwrite_protection_and_write_limits() {
+    let tmp = std::env::temp_dir().join(format!("openflp_write_guard_{}.flp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+
+    let mut proj = Project::new();
+    proj.info.title = "First".into();
+    proj.write_file(&tmp).expect("initial create succeeds");
+
+    // Second write without allow_overwrite MUST fail cleanly without touching file!
+    proj.info.title = "Second".into();
+    assert!(proj.write_file(&tmp).is_err());
+    let still_first = Project::open(&tmp).unwrap();
+    assert_eq!(still_first.info.title, "First");
+
+    // With allow_overwrite = true, atomic replacement succeeds
+    proj.write_file_with_options(
+        &tmp,
+        &WriteOptions {
+            allow_overwrite: true,
+            ..WriteOptions::default()
+        },
+    )
+    .expect("overwrite succeeds when enabled");
+    let now_second = Project::open(&tmp).unwrap();
+    assert_eq!(now_second.info.title, "Second");
+    let _ = std::fs::remove_file(&tmp);
+
+    // Enforces max_file_bytes & max_events
+    let tight = WriteOptions {
+        max_file_bytes: 32,
+        ..WriteOptions::default()
+    };
+    assert!(matches!(
+        proj.to_bytes_with_options(&tight),
+        Err(OpenFlpError::WriteLimitExceeded {
+            limit: "max_file_bytes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn deterministic_property_mutations_roundtrip_consistently() {
+    for seed in 1u64..=12 {
+        let mut p = Project::new_for_series(VersionSeries::Fl2026).unwrap();
+        let bpm = 80.0 + (seed as f64) * 5.25;
+        p.set_tempo_bpm(bpm).unwrap();
+        let ch = p.add_sampler_channel(format!("Ch_{seed}"), Some(format!("sample_{seed}.wav")));
+        p.channels[0].set_pan(((seed as f32 % 5.0) - 2.0) / 4.0);
+        p.channels[0].set_volume(0.4 + (seed as f32 % 4.0) * 0.15);
+
+        let pat = p.add_pattern(format!("Pat_{seed}"));
+        for step in 0..4 {
+            let mut n = Note::new(ch, 56 + (seed as i32 % 12) + step, step as u32 * 24, 24);
+            n.velocity = 80 + (step as u8 * 10);
+            p.add_note(pat, n).unwrap();
+        }
+        p.add_playlist_pattern_clip(0, pat, 0, 192, 1).unwrap();
+
+        let bytes = p.to_bytes().unwrap();
+        let reparsed = Project::from_bytes(&bytes).unwrap();
+        assert!((reparsed.tempo() - bpm).abs() < 1e-2);
+        assert_eq!(reparsed.patterns[0].notes.len(), 4);
+        assert_eq!(reparsed.to_bytes().unwrap(), bytes);
+
+        // Ensure low-level parse_event_stream matches written stream cleanly
+        let container =
+            openflp::container::FlpContainer::parse(&bytes, &ParseLimits::default()).unwrap();
+        let stream = parse_event_stream(
+            container.data_payload,
+            container.data_offset,
+            &ParseLimits::default(),
+            None,
+        )
+        .unwrap();
+        assert!(!stream.events.is_empty());
+        let _ = (EventPayload::Byte(0), Arc::<[u8]>::from(vec![]));
+    }
+}

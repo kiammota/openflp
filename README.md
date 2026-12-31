@@ -4,7 +4,7 @@
 
 **FL Studio project files, in Rust.**
 
-Read and inspect `.flp` projects through a typed, standalone Rust API.
+Read, inspect, edit, and create `.flp` projects through a typed, standalone Rust API.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](#requirements)
@@ -18,11 +18,11 @@ Read and inspect `.flp` projects through a typed, standalone Rust API.
 
 ## Overview
 
-OpenFLP is an independent library for reading and interpreting FL Studio project files. It exposes project settings, channels, patterns, arrangements, mixer routing, automation, and plugin state through a Rust API.
+OpenFLP is an independent library for reading, interpreting, editing, and creating FL Studio project files. It exposes project settings, channels, patterns, arrangements, mixer routing, automation, and plugin state through a Rust API.
 
-The reader preserves unknown events and opaque plugin data for inspection. OpenFLP does not require FL Studio, Haze, or Python to run.
+The reader preserves unknown events, non-minimal varints, extra header bytes, trailing bytes, and opaque plugin data intact so unmodified projects serialize back **byte-for-byte identically**. OpenFLP does not require FL Studio, Haze, or Python to run.
 
-**Current scope** · Read and inspect FLP files. See the compatibility matrix for version-specific coverage. Editing and writing are not part of the documented API yet.
+**Current scope** · Read, lossless round-trip (1,870/1,870 real files), non-destructive semantic editing, and programmatic project creation across FL Studio 10 through 2026.2. See the [compatibility matrix](docs/COMPATIBILITY.md) for per-operation validation tiers.
 
 ## Quick start
 
@@ -66,6 +66,37 @@ fn main() -> openflp::Result<()> {
 }
 ```
 
+Create a new project or edit an existing one without overwriting files by default.
+
+```rust,no_run
+use openflp::patterns::Note;
+use openflp::{Project, WriteOptions};
+
+fn write_examples() -> openflp::Result<()> {
+    // 1. Build a brand-new FL Studio 2026 project
+    let mut fresh = Project::new();
+    fresh.set_tempo_bpm(132.0)?;
+    fresh.info.title = "OpenFLP Demo".to_string();
+    let ch = fresh.add_sampler_channel("Kick", Some("Kick.wav".into()));
+    let pat = fresh.add_pattern("Beat");
+    fresh.add_note(pat, Note::new(ch, 60, 0, 48))?;
+    fresh.add_playlist_pattern_clip(0, pat, 0, 192, 1)?;
+    fresh.write_file("created.flp")?;
+
+    // 2. Patch a single field while preserving unknown events and plugin blobs
+    let mut existing = Project::open("created.flp")?;
+    existing.set_tempo_bpm(136.0)?;
+    existing.write_file_with_options(
+        "edited.flp",
+        &WriteOptions {
+            allow_overwrite: true,
+            ..WriteOptions::default()
+        },
+    )?;
+    Ok(())
+}
+```
+
 For JSON output, enable the optional `serde` feature.
 
 ```toml
@@ -91,27 +122,28 @@ Some fields depend on the FL Studio version. Native plugin state may remain opaq
 
 ## Compatibility
 
-| FL Studio | Validation reported |
-| --- | --- |
-| 10 | Real file verified for 10.9.0; earlier releases remain unverified |
-| 11–12 | Real files from both eras |
-| 20–21 | Real files from both eras |
-| 2024 | Real files |
-| 2025 | Real files |
-| 2026 / 2026.1 | Real files through 26.1.7 |
-| 2026.2 | Synthetic fixtures; real-file validation pending |
-| Later versions | Best-effort parsing with a diagnostic |
+| FL Studio | Read & Lossless Round-Trip | Editing & Creation |
+| --- | --- | --- |
+| 10 | `10.9.0` real file verified (1/1 lossless); `10.0–10.8` pending | Synthetic fixtures |
+| 11–12 | Real files verified (`60/60` FL11, `27/27` FL12 lossless) | Synthetic fixtures |
+| 20–21 | Real files verified (`34/34` FL20, `35/35` FL21 lossless) | Synthetic fixtures |
+| 2024 | Real files verified (`31/31` lossless) | Synthetic fixtures |
+| 2025 | Real files verified (`916/916` lossless) | Synthetic fixtures |
+| 2026 / 2026.1 | Real files verified (`766/766` lossless through `26.1.7`) | Synthetic fixtures |
+| 2026.2 | Synthetic fixtures (`25` mixer slots); real-file check pending | Synthetic fixtures |
+| Later versions | Best-effort parsing with diagnostic | Explicit error on unsupported edits |
 
-The private validation corpus contains **1,870 FLP files** totaling approximately **13 GiB**. All parsed successfully in the reported run. Successful parsing does not establish complete semantic fidelity.
+The private validation corpus contains **1,870 FLP files** (`13,351.05 MiB`, `5,908,309` events). All **1,870 / 1,870** files parsed cleanly and round-tripped **byte-for-byte identically** (`0` mismatches). Generating new/edited `.flp` files is verified synthetically and via independent Python differential parsing; opening them interactively in FL Studio GUI for manual confirmation is documented in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 See the [compatibility matrix](docs/COMPATIBILITY.md) for precise version ranges, tested features and known gaps.
 
 ## Safety
 
 - The crate forbids `unsafe` code.
-- Parsing checks sizes, offsets and configurable resource limits.
-- Unknown events and opaque plugin state remain available for inspection.
-- Version and decoding diagnostics expose limitations to callers.
+- Parsing and serialization check sizes, offsets and configurable resource limits (`ParseLimits` and `WriteOptions`).
+- Writing refuses to overwrite existing files by default (`allow_overwrite: false`) and uses atomic replace when enabled.
+- Unsupported cross-version edits and partial edits to opaque plugin blobs fail explicitly with `OpenFlpError::UnsupportedWrite`.
+- Unknown events and opaque plugin state remain preserved verbatim.
 
 For untrusted files, configure limits appropriate to your application.
 
@@ -133,31 +165,32 @@ fn parse_with_limits(bytes: &[u8]) -> openflp::Result<Project> {
 
 ## Architecture
 
-The parser separates binary framing from semantic interpretation.
+OpenFLP separates binary framing from semantic interpretation and non-destructive serialization.
 
 ```text
-FLP bytes
-   |
-   v
-Container and binary reader
-   |
-   v
-Ordered event stream
-   |
-   v
-Version-aware interpretation
-   |
-   v
-Typed project model and diagnostics
+FLP bytes <---> Container and binary reader/writer
+                     |
+                     v
+               Ordered raw event stream (unknown events + blobs preserved)
+                     |
+                     v
+               Version-aware interpreter, semantic patcher & builder
+                     |
+                     v
+               Typed project model and diagnostics
 ```
 
-The event layer retains data that the semantic layer does not yet understand. This allows applications to inspect unfamiliar fields without requiring a new parser for every release.
+Unmodified models emit the exact original container and event bytes; modified sections are patched in place while preserving untouched events and opaque plugin states.
 
-See [the format specification](docs/FORMAT_SPEC.md) for binary layouts and [plugin handling](docs/PLUGINS_AND_LIMITS.md) for opaque state and resource limits.
+See [the format specification](docs/FORMAT_SPEC.md) for binary layouts and [plugin handling](docs/PLUGINS_AND_LIMITS.md) for opaque state and read/write limits.
 
 ## Performance
 
-The reported release-mode corpus run processed approximately 13,351 MiB in 32.7 seconds, with a peak working set of 167.4 MB. Results depend on hardware, file composition and build settings.
+- **Corpus validation + lossless round-trip** (`validate_corpus --release --roundtrip`): `1,870 / 1,870` files (`13,351.05 MiB`, `5,908,309` events) in `42.632s` (`313.2 MiB/s`).
+- **Throughput (`cargo bench`)**:
+  - `small` (`3,342 B`, 64 notes): `raw=2738.1 MiB/s`, `read=766.0 MiB/s`, `lossless_w=670.6 MiB/s`, `edit_w=478.2 MiB/s`, `rt=304.2 MiB/s`, `create_w=46.481 ms` (250 iters)
+  - `medium` (`94,808 B`, 2k notes): `raw=12274.8 MiB/s`, `read=545.7 MiB/s`, `lossless_w=461.5 MiB/s`, `edit_w=419.3 MiB/s`, `rt=236.1 MiB/s`, `create_w=14.165 ms` (50 iters)
+  - `large` (`755,064 B`, 20k notes): `raw=15470.2 MiB/s`, `read=791.8 MiB/s`, `lossless_w=551.9 MiB/s`, `edit_w=533.0 MiB/s`, `rt=358.5 MiB/s`, `create_w=19.463 ms` (15 iters)
 
 Run the benchmarks locally for your own measurements.
 
@@ -174,8 +207,12 @@ cargo run --example inspect_flp -- path/to/project.flp
 # Export the parsed model as JSON
 cargo run --example dump_json --features serde -- path/to/project.flp
 
-# Validate a directory without modifying its files
-cargo run --release --example validate_corpus -- path/to/projects
+# Create a demo project or edit a copy safely
+cargo run --example write_demo -- out_created.flp
+cargo run --example write_demo -- --edit path/to/orig.flp out_edited.flp
+
+# Validate a directory + byte-identical round-trip without modifying originals
+cargo run --release --example validate_corpus -- --roundtrip path/to/projects
 ```
 
 Run the Rust checks with

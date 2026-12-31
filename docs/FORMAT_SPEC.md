@@ -160,3 +160,15 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 - **`227` (`AutomationLink`)** + **`230` (`LinkFormula`)**: `20`-byte link records (`flags_and_output` with `0x8000` marking internal controller vs automation clip, `source_id`, `target_id`, `smoothing`) plus optional mapping formula text.
 - **`234` (`AutomationData`)**: `21`-byte header (`count` at bytes `17..21`) + `count` × **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u8 mode`, `u8 reserved[2]`, `u8 flag`) + trailing `112`/`136`-byte LFO/envelope block. Confirmed across 2,227 clips in FL 10–26.
 - **`226` (`RemoteControllerLink`)**: `20`-byte remote MIDI link records (`source_id`, `parameter_id`, `destination`).
+
+---
+
+## 5. Serialization & Patching Guarantees
+
+1. **Lossless Round-Trip (`Project::to_bytes`)**:
+   - Unmodified parsed projects emit their exact `FLhd` chunk (including non-standard `extra_bytes`), ordered `FLdt` event stream (preserving original varint encodings, uncataloged event IDs, reserved struct bytes, and opaque plugin states), and optional post-`FLdt` trailing bytes byte-for-byte identically.
+2. **Typed Semantic Patching**:
+   - Mutated semantic sections are lazily diffed against `raw_events` and patched in place. Unknown events, non-target sections, and opaque `eid 213` plugin states remain intact.
+   - Version-incompatible edits (such as >10 mixer slots on pre-26.2 targets, >1 arrangement on FL < 20, clip fades on 32B V32 playlist items, or mutating derived `FruityWrapperInfo` without replacing `PluginState::state`) return `OpenFlpError::UnsupportedWrite` instead of being silently ignored.
+3. **Project Creation (`Project::new`, `Project::new_for_series`, `Project::new_for_version`)**:
+   - Synthesizes minimal, authentic FL Studio event streams conforming to the resolved `FormatProfile` (encoding `172` byte width, ANSI/UTF-16LE text, track/playlist item layouts, mixer insert params, and routing layout).
