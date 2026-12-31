@@ -1,0 +1,95 @@
+"""Batch folder analysis and Rust-vs-Python differential validation."""
+
+from __future__ import annotations
+
+from collections import Counter
+import json
+from pathlib import Path
+import subprocess
+from typing import Any
+
+from .parser import inspect_file
+
+
+def analyze_folder(root: str | Path, include_backups: bool = False) -> dict[str, Any]:
+    root_path = Path(root)
+    files = sorted(root_path.rglob("*.flp"))
+    if not include_backups:
+        files = [p for p in files if "Backup" not in p.parts]
+
+    versions: Counter[str] = Counter()
+    failures: list[dict[str, str]] = []
+    event_counts: Counter[int] = Counter()
+    parsed = 0
+
+    for path in files:
+        try:
+            insp = inspect_file(path)
+            parsed += 1
+            versions[insp.version_raw or "unknown"] += 1
+            for ev in insp.events:
+                event_counts[ev.event_id] += 1
+        except Exception as exc:
+            failures.append({"file": str(path), "error": str(exc)})
+
+    return {
+        "root": str(root_path),
+        "total_files": len(files),
+        "parsed_ok": parsed,
+        "failures": failures,
+        "versions": dict(sorted(versions.items())),
+        "distinct_event_ids": sorted(event_counts.keys()),
+    }
+
+
+def compare_with_rust(flp_path: str | Path, repo_root: str | Path) -> dict[str, Any]:
+    """Runs `cargo run --example dump_json --features serde` and compares against Python summary."""
+    insp = inspect_file(flp_path)
+    py_summary = insp.summary_dict()
+
+    proc = subprocess.run(
+        [
+            "cargo",
+            "run",
+            "--quiet",
+            "--example",
+            "dump_json",
+            "--features",
+            "serde",
+            "--",
+            str(flp_path),
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rust_summary = json.loads(proc.stdout)
+
+    mismatches: list[str] = []
+    if py_summary["ppq"] != rust_summary["header"]["ppq"]:
+        mismatches.append(f"ppq mismatch: py={py_summary['ppq']} rust={rust_summary['header']['ppq']}")
+    if abs(py_summary["tempo_bpm"] - rust_summary["info"]["tempo_bpm"]) > 1e-3:
+        mismatches.append(
+            f"tempo mismatch: py={py_summary['tempo_bpm']} rust={rust_summary['info']['tempo_bpm']}"
+        )
+    if len(py_summary["channels"]) != len(rust_summary["channels"]):
+        mismatches.append(
+            f"channel count mismatch: py={len(py_summary['channels'])} rust={len(rust_summary['channels'])}"
+        )
+    if len(py_summary["patterns"]) != len(rust_summary["patterns"]):
+        mismatches.append(
+            f"pattern count mismatch: py={len(py_summary['patterns'])} rust={len(rust_summary['patterns'])}"
+        )
+    if py_summary["raw_event_count"] != rust_summary["raw_event_count"]:
+        mismatches.append(
+            f"raw_event_count mismatch: py={py_summary['raw_event_count']} rust={rust_summary['raw_event_count']}"
+        )
+
+    return {
+        "file": str(flp_path),
+        "match": len(mismatches) == 0,
+        "mismatches": mismatches,
+        "python": py_summary,
+        "rust": rust_summary,
+    }

@@ -28,3 +28,8 @@ serde_json = "1.0"
 [[example]]
 name = "inspect_flp"
 path = "examples/inspect_flp.rs"
+
+[[example]]
+name = "dump_json"
+path = "examples/dump_json.rs"
+required-features = ["serde"]
