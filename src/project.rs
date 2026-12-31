@@ -1,4 +1,10 @@
-//! High-level `Project` model, options, and semantic interpreter over raw FLP events.
+//! High-level [`Project`] model, loading/creation/editing APIs, and semantic interpreter over raw FLP events.
+//!
+//! A [`Project`] owns both typed semantic collections (channels, patterns, playlist arrangements,
+//! mixer inserts, automations, and markers) and the original [`RawEvent`] stream (`raw_events`).
+//! On unmodified projects, serialization emits the exact original bytes verbatim; on edited projects,
+//! [`Project::to_bytes`] lazily diffs changes against a baseline interpretation and patches only the
+//! affected event blocks while preserving uncataloged events and opaque plugin states.
 
 use std::fs;
 use std::path::Path;
@@ -208,11 +214,25 @@ pub struct Project {
 
 impl Project {
     /// Opens and parses an `.flp` file from disk using default [`ParseOptions`].
+    ///
+    /// Checks the file length from filesystem metadata before allocating and reading the file.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::Io`], [`OpenFlpError::LimitExceeded`], or any structural framing/event
+    /// stream error returned by [`Project::parse_with_options`].
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::open_with_options(path, &ParseOptions::default())
     }
 
     /// Opens and parses an `.flp` file from disk using custom [`ParseOptions`].
+    ///
+    /// # Parameters
+    /// - `path`: Path to an existing `.flp` file (opened read-only).
+    /// - `options`: [`ParseLimits`] safety bounds and optional [`FlVersion`] override.
+    ///
+    /// # Errors
+    /// Fails before reading if file metadata size exceeds `options.limits.max_file_bytes`, or if
+    /// container/event stream decoding fails.
     pub fn open_with_options<P: AsRef<Path>>(path: P, options: &ParseOptions) -> Result<Self> {
         let meta = fs::metadata(path.as_ref())?;
         if meta.len() > options.limits.max_file_bytes as u64 {
@@ -228,11 +248,24 @@ impl Project {
     }
 
     /// Parses an `.flp` project from an in-memory byte slice using default [`ParseOptions`].
+    ///
+    /// # Errors
+    /// Returns container framing, truncation, varint, or limit errors if `bytes` is invalid.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::parse_with_options(bytes, &ParseOptions::default())
     }
 
     /// Parses an `.flp` project from an in-memory byte slice using custom [`ParseOptions`].
+    ///
+    /// # Side Effects & Diagnostics
+    /// - Emits [`DiagnosticCode::TrailingBytesAfterDataChunk`] if bytes follow `FLdt`, while preserving
+    ///   them in [`Project::trailing_bytes`].
+    /// - Emits [`DiagnosticCode::UnknownVersion`] if event `199` is absent/unparseable (falling back to
+    ///   [`FormatProfile::modern_default`]).
+    /// - Emits [`DiagnosticCode::PostKnownVersion`] if event `199` exceeds `MAX_KNOWN_VERSION` (`26.2`).
+    ///
+    /// # Errors
+    /// Returns container, stream, varint, or [`OpenFlpError::LimitExceeded`] failures on invalid input.
     pub fn parse_with_options(bytes: &[u8], options: &ParseOptions) -> Result<Self> {
         let container = FlpContainer::parse(bytes, &options.limits)?;
         let stream = parse_event_stream(
@@ -308,14 +341,23 @@ impl Project {
         Ok(interpreter.interpret(stream.events, trailing))
     }
 
-    /// Creates a new empty FL Studio project targeting the latest profiled format (FL Studio 2026).
+    /// Creates a new empty FL Studio project targeting the default `Fl2026` (`26.1.7`) profile.
+    ///
+    /// Uses `PPQ = 96`, `tempo = 140.0 BPM`, one primary `Arrangement`, and dynamic mixer inserts
+    /// (`0..18`, including Master with `param_flags = 0x0C`, `output = Some(0)` and inserts `1..=16`
+    /// routed to Master). Equivalent to `Project::new_for_series(VersionSeries::Fl2026)`.
     pub fn new() -> Self {
         let ver = FlVersion::for_series(VersionSeries::Fl2026)
             .expect("canonical FL 2026 version must parse");
         Self::new_for_version(ver)
     }
 
-    /// Creates a new empty FL Studio project for a specific [`VersionSeries`].
+    /// Creates a new empty FL Studio project configured for a historical [`VersionSeries`].
+    ///
+    /// # Compatibility & Errors
+    /// Supports [`VersionSeries::Fl10`] through [`VersionSeries::Fl2026`]. Returns
+    /// [`OpenFlpError::UnsupportedWrite`] for `LegacyPre10`, `PostKnown`, and `Unknown`; construct
+    /// explicit versions via [`Project::new_for_version`] if needed.
     pub fn new_for_series(series: VersionSeries) -> Result<Self> {
         let ver = FlVersion::for_series(series).ok_or_else(|| OpenFlpError::UnsupportedWrite {
             feature: "Project::new_for_series",
@@ -325,7 +367,11 @@ impl Project {
         Ok(Self::new_for_version(ver))
     }
 
-    /// Creates a new empty FL Studio project configured for `version`.
+    /// Creates a new empty FL Studio project configured for an explicit [`FlVersion`].
+    ///
+    /// Resolves the matching [`FormatProfile`] (`Fixed105`, `Fixed127`, or `DynamicTrimmed` mixer
+    /// insert layout, UTF-16LE vs ANSI text encoding, and playlist struct dimensions) and initializes
+    /// default mixer routing to Master.
     pub fn new_for_version(version: FlVersion) -> Self {
         let profile = FormatProfile::for_version(Some(&version));
         let insert_count = match profile.mixer_routing_layout {
@@ -403,7 +449,10 @@ impl Project {
         }
     }
 
-    /// Sets project tempo in BPM (must be positive and finite).
+    /// Sets project tempo in BPM.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::InvalidWriteValue`] if `tempo_bpm` is not positive and finite.
     pub fn set_tempo_bpm(&mut self, tempo_bpm: f64) -> Result<()> {
         if !tempo_bpm.is_finite() || tempo_bpm <= 0.0 {
             return Err(OpenFlpError::InvalidWriteValue {
@@ -415,7 +464,10 @@ impl Project {
         Ok(())
     }
 
-    /// Sets the `FLhd` PPQ timebase (must be non-zero).
+    /// Sets the `FLhd` PPQ (pulses per quarter note) timebase.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::InvalidWriteValue`] if `ppq == 0`.
     pub fn set_ppq(&mut self, ppq: u16) -> Result<()> {
         if ppq == 0 {
             return Err(OpenFlpError::InvalidWriteValue {
@@ -427,12 +479,16 @@ impl Project {
         Ok(())
     }
 
-    /// Sets whether FL Studio opens the project in Song/Playlist playback mode (`eid 9`, `LoopActive`).
+    /// Sets whether FL Studio opens the project in Song/Playlist playback mode (`eid 9`, `LoopActive`)
+    /// rather than Pattern mode (`false`).
     pub fn set_song_mode(&mut self, song_mode: bool) {
         self.info.loop_active = song_mode;
     }
 
-    /// Appends a new Sampler channel (with optional sample path) and returns its 0-based channel index.
+    /// Appends a new Sampler channel with an optional audio sample path and returns its 0-based index.
+    ///
+    /// # Side Effects
+    /// Increments `header.channel_count` to match `self.channels.len()`.
     pub fn add_sampler_channel(
         &mut self,
         name: impl Into<String>,
@@ -448,7 +504,11 @@ impl Project {
         index
     }
 
-    /// Appends a new Automation Clip channel + envelope curve and returns its 0-based channel index.
+    /// Appends a new Automation Clip channel (`ChannelType::AutomationClip`) and matching
+    /// [`AutomationClip`] envelope curve, returning its 0-based `channel_index`.
+    ///
+    /// # Side Effects
+    /// Appends both a [`Channel`] entry and an [`AutomationClip`] entry, updating `header.channel_count`.
     pub fn add_automation_clip(
         &mut self,
         name: impl Into<String>,
@@ -466,7 +526,17 @@ impl Project {
         index
     }
 
-    /// Links an existing Automation Clip channel (`channel_index`) to a target parameter.
+    /// Links an existing Automation Clip (`channel_index`) to a packed [`AutomationTarget`] parameter.
+    ///
+    /// # Parameters
+    /// - `channel_index`: 0-based channel index of an [`AutomationClip`] previously added to `self.automations`.
+    /// - `target`: Destination parameter (`Channel`, `Mixer`, `Project`, or `Other`).
+    /// - `formula`: Optional FL Studio link mapping formula string (`eid 230`).
+    ///
+    /// # Side Effects & Errors
+    /// Encodes using `self.profile.mixer_place_base` (`0x2000` before `24.2`, `0x7000` on `24.2+`) and
+    /// pushes the link to both `clip.targets` and `self.automation_links`. Returns
+    /// [`OpenFlpError::InvalidWriteValue`] if no [`AutomationClip`] owns `channel_index`.
     pub fn link_automation(
         &mut self,
         channel_index: u16,
@@ -496,7 +566,7 @@ impl Project {
         }
     }
 
-    /// Appends a new empty Pattern with the next 1-based pattern index and returns its index.
+    /// Appends a new empty Pattern with the next sequential 1-based pattern index and returns it.
     pub fn add_pattern(&mut self, name: impl Into<String>) -> u16 {
         let next_index = self
             .patterns
@@ -512,6 +582,9 @@ impl Project {
     }
 
     /// Appends a [`Note`] to the pattern identified by `pattern_index`.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::InvalidWriteValue`] if no pattern with `pattern_index` exists.
     pub fn add_note(&mut self, pattern_index: u16, note: Note) -> Result<()> {
         if let Some(pat) = self.patterns.iter_mut().find(|p| p.index == pattern_index) {
             pat.notes.push(note);
@@ -525,6 +598,11 @@ impl Project {
     }
 
     /// Places a Pattern clip onto `arrangement_index` at `position` ticks for `length` ticks on 1-based `track_index`.
+    ///
+    /// # Side Effects & Errors
+    /// Automatically enables Song mode (`info.loop_active = true`) when called on a freshly created
+    /// project (`raw_events.is_empty()`), leaving existing loaded projects untouched. Returns
+    /// [`OpenFlpError::InvalidWriteValue`] if `arrangement_index` is out of bounds.
     pub fn add_playlist_pattern_clip(
         &mut self,
         arrangement_index: usize,
@@ -552,7 +630,12 @@ impl Project {
         Ok(())
     }
 
-    /// Places a Channel (Audio or Automation) clip onto `arrangement_index`.
+    /// Places a Channel (Audio or Automation) clip onto `arrangement_index` on 1-based `track_index`.
+    ///
+    /// # Side Effects & Errors
+    /// Automatically enables Song mode (`info.loop_active = true`) on freshly created projects
+    /// (`raw_events.is_empty()`). Returns [`OpenFlpError::InvalidWriteValue`] if
+    /// `arrangement_index` is out of bounds.
     pub fn add_playlist_channel_clip(
         &mut self,
         arrangement_index: usize,
@@ -622,16 +705,31 @@ impl Project {
     }
 
     /// Serializes the project to `.flp` bytes in memory using default [`WriteOptions`].
+    ///
+    /// Unmodified parsed projects re-emit their original bytes identically; modified projects patch
+    /// only changed sections; constructed projects (`Project::new`) emit canonical events for
+    /// `self.profile`.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::WriteLimitExceeded`], [`OpenFlpError::InvalidWriteValue`], or
+    /// [`OpenFlpError::UnsupportedWrite`].
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         self.to_bytes_with_options(&WriteOptions::default())
     }
 
-    /// Serializes the project to `.flp` bytes in memory with custom [`WriteOptions`].
+    /// Serializes the project to `.flp` bytes in memory using custom [`WriteOptions`].
+    ///
+    /// # Errors
+    /// Enforces `max_file_bytes`, `max_data_chunk_bytes`, `max_event_payload_bytes`, and `max_events`
+    /// prior to final allocation, and validates semantic invariants against `self.profile`.
     pub fn to_bytes_with_options(&self, options: &WriteOptions) -> Result<Vec<u8>> {
         serialize_project(self, options)
     }
 
-    /// Serializes and writes the project to any `std::io::Write` sink.
+    /// Serializes and writes the project to any `std::io::Write` sink, flushing on completion.
+    ///
+    /// # Errors
+    /// Propagates serialization validation errors and [`OpenFlpError::Io`].
     pub fn write_to<W: std::io::Write>(&self, mut sink: W) -> Result<()> {
         let bytes = self.to_bytes()?;
         sink.write_all(&bytes)?;
@@ -639,12 +737,27 @@ impl Project {
         Ok(())
     }
 
-    /// Serializes and saves the project to a new `.flp` file (refusing to overwrite an existing file).
+    /// Serializes and saves the project to a new `.flp` file without overwriting existing files.
+    ///
+    /// Uses [`WriteOptions::default`] (`allow_overwrite: false`, enforced with
+    /// `OpenOptions::create_new(true)`).
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::Io`] (`AlreadyExists` if `path` exists) or any serialization error.
     pub fn write_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         self.write_file_with_options(path, &WriteOptions::default())
     }
 
-    /// Serializes and writes the project to `path` honoring [`WriteOptions`] (including `allow_overwrite`).
+    /// Serializes and writes the project to `path` honoring [`WriteOptions`].
+    ///
+    /// # Behavior & Platform Notes
+    /// When `options.allow_overwrite` is `false`, refuses to overwrite existing files via
+    /// `create_new(true)`. When `true`, writes to a unique sibling temporary file in the same
+    /// directory, calls `sync_all()`, and renames atomically into `path`.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::Io`], [`OpenFlpError::WriteLimitExceeded`],
+    /// [`OpenFlpError::InvalidWriteValue`], or [`OpenFlpError::UnsupportedWrite`].
     pub fn write_file_with_options<P: AsRef<Path>>(
         &self,
         path: P,

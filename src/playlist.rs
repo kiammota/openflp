@@ -479,7 +479,14 @@ impl PlaylistItem {
         }
     }
 
-    /// Appends this item's serialized `32`/`60`/`80`/`88`-byte record to `out`.
+    /// Appends this item's serialized `32`, `60`, `80`, or `88`-byte record to `out`.
+    ///
+    /// # Compatibility & Errors
+    /// - Rejects custom clip fades (`fade_in`, `fade_out`) or non-unity `gain` when targeting
+    ///   [`PlaylistItemLayout::V32`] (FL `10–20.8`) with [`OpenFlpError::UnsupportedWrite`].
+    /// - Rejects non-unity `stretch_ratio` or active `crossfade_target` on `V32`/`V60` (`< 24.2`).
+    /// - Rejects out-of-range `track_index` (`0` or `> default_playlist_tracks`) or pattern/channel
+    ///   indices incompatible with `pattern_base` using [`OpenFlpError::InvalidWriteValue`].
     pub fn encode_into(
         &self,
         layout: PlaylistItemLayout,

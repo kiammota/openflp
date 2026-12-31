@@ -25,18 +25,29 @@ use crate::reader::{encode_ansi_string, encode_flp_string, encode_varint_into, S
 use crate::versions::{FormatProfile, MixerRoutingLayout, PlaylistItemLayout};
 
 /// Configurable safety and overwrite behavior for FLP serialization.
+///
+/// Enforces size and count bounds prior to allocation and prevents accidental overwrites by
+/// keeping `allow_overwrite` set to `false` by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WriteOptions {
-    /// Whether `write_file_with_options` may overwrite an existing destination file (`false` by default).
+    /// Whether [`Project::write_file_with_options`](crate::Project::write_file_with_options) may replace
+    /// an existing destination file (`false` by default).
+    ///
+    /// When `false`, file creation uses `OpenOptions::create_new(true)` and fails with
+    /// `std::io::ErrorKind::AlreadyExists` if the target path already exists.
+    /// When `true`, data is staged in a unique sibling temporary file
+    /// `.{file_name}.openflp-tmp-{pid}-{seq}`, flushed via `sync_all()`, and atomically renamed into
+    /// place (POSIX atomic inode replacement; on Windows, rename returns an I/O sharing error if
+    /// another process holds an exclusive handle on the destination).
     pub allow_overwrite: bool,
     /// Maximum total output `.flp` size in bytes (default: 512 MiB).
     pub max_file_bytes: usize,
-    /// Maximum `FLdt` chunk payload length in bytes (default: 512 MiB).
+    /// Maximum `FLdt` chunk payload length in bytes (default: 512 MiB; also capped by `u32::MAX`).
     pub max_data_chunk_bytes: usize,
     /// Maximum single variable-length event payload length in bytes (default: 256 MiB).
     pub max_event_payload_bytes: usize,
-    /// Maximum number of events permitted in the output stream (default: 2_000_000).
+    /// Maximum number of events permitted in the output stream (default: `2_000_000`).
     pub max_events: usize,
 }
 

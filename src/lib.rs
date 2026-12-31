@@ -1,13 +1,49 @@
-//! Independent, MIT-licensed Rust library for reading, inspecting, editing, and creating FL Studio (`.flp`) projects.
+//! Independent, MIT-licensed Rust library for reading, interpreting, editing, and creating FL Studio (`.flp`) project files.
 //!
-//! `openflp` separates reading and serialization into explicit layers:
+//! `openflp` targets FL Studio 10 through FL Studio 2026.2 with zero required runtime dependencies
+//! and crate-wide `#![forbid(unsafe_code)]`. It preserves unknown events, non-minimal varints,
+//! extra header bytes, trailing chunk bytes, and opaque plugin states so unmodified projects
+//! serialize back byte-for-byte identically.
+//!
+//! # Architecture Layers
+//!
 //! 1. [`container`] — `FLhd` / `FLdt` chunk framing and configurable [`ParseLimits`].
-//! 2. [`reader`] — bounds-checked binary primitives, LEB128 varints, and ANSI/UTF-16LE string decoding.
-//! 3. [`events`] — lossless ordered raw event stream preserving offsets and unknown payloads.
-//! 4. [`versions`] — FL Studio version detection (FL 10 through FL 2026.2), format profiles, and compatibility matrix.
-//! 5. Semantic modules ([`project`], [`channels`], [`patterns`], [`playlist`], [`mixer`], [`automation`], [`plugins`], [`samples`]).
-//! 6. [`writer`] — lossless byte-for-byte round-trip serializer, non-destructive semantic patcher, project builder, and [`WriteOptions`].
-//! 7. [`diagnostics`] — structured compatibility warnings and post-known version notices.
+//! 2. [`reader`] — bounds-checked binary primitives, LEB128 varints, and ANSI/UTF-16LE codecs.
+//! 3. [`events`] — ordered [`RawEvent`] stream preserving byte offsets, encodings, and uncataloged IDs.
+//! 4. [`versions`] — [`FlVersion`] detection (FL 10 through 2026.2), [`FormatProfile`], and [`compatibility_matrix()`].
+//! 5. Semantic domain modules ([`project`], [`channels`], [`patterns`], [`playlist`], [`mixer`], [`automation`], [`plugins`], [`samples`]).
+//! 6. [`writer`] — lossless byte-for-byte serializer, non-destructive semantic patcher, project builder, and [`WriteOptions`].
+//! 7. [`diagnostics`] & [`error`] — compatibility warnings ([`Diagnostic`]) and structured errors ([`OpenFlpError`]).
+//!
+//! # API Reference by Responsibility
+//!
+//! - **Project loading & inspection**: [`Project::open`], [`Project::open_with_options`],
+//!   [`Project::from_bytes`], [`Project::parse_with_options`], [`ProjectInfo`], [`Project::tempo`],
+//!   [`Project::ppq`], [`Project::raw_events`], and [`Project::unknown_events`].
+//! - **Project creation & editing**: [`Project::new`], [`Project::new_for_series`],
+//!   [`Project::new_for_version`], [`Project::set_tempo_bpm`], [`Project::set_ppq`],
+//!   [`Project::set_song_mode`], [`Project::add_sampler_channel`], [`Project::add_pattern`],
+//!   [`Project::add_note`], [`Project::add_playlist_pattern_clip`], [`Project::add_playlist_channel_clip`],
+//!   [`Project::add_automation_clip`], and [`Project::link_automation`].
+//! - **Channels & samplers**: [`Channel`], [`ChannelType`], [`ChannelParams`], [`ChannelEnvelope`],
+//!   [`ChannelEcho`], [`ChannelPolyphony`], [`ChannelTracking`], [`ChannelAdjust`], and [`RgbColor`].
+//! - **Patterns & notes**: [`Pattern`], [`Note`] (`NOTE_RECORD_BYTES = 24`, slide/portamento/mute flags),
+//!   and [`PatternControllerEvent`].
+//! - **Playlist arrangements & clips**: [`Arrangement`], [`PlaylistItem`] (`32`/`60`/`80`/`88`-byte layouts),
+//!   [`PlaylistClipKind`], [`PlaylistTrack`], [`PlaylistTrackLink`], [`PlaylistPerfSettings`],
+//!   [`PlaylistView`], [`TimeMarker`], and [`TimeMarkerAction`].
+//! - **Mixer inserts, effects & routing**: [`Mixer`], [`MixerInsert`], [`MixerSlot`] (`0..=9` or `0..=24` in 2026.2),
+//!   [`MixerSend`], and [`MixerParamRecord`].
+//! - **Automation & controller links**: [`AutomationClip`], [`AutomationPoint`], [`AutomationCurveMode`],
+//!   [`AutomationLfo`], [`AutomationTarget`], [`AutomationLink`], [`LinkKind`], [`RemoteControllerLink`],
+//!   and [`InitControlEntry`].
+//! - **Plugin states & sample references**: [`PluginState`], [`PluginKind`], [`FruityWrapperInfo`],
+//!   [`SampleReference`], and [`PathMacro`].
+//! - **Serialization & file writing**: [`Project::to_bytes`], [`Project::to_bytes_with_options`],
+//!   [`Project::write_to`], [`Project::write_file`], [`Project::write_file_with_options`], and [`WriteOptions`].
+//! - **Versions, diagnostics, errors & limits**: [`FlVersion`], [`VersionSeries`], [`FormatProfile`],
+//!   [`compatibility_matrix`], [`ParseOptions`], [`ParseLimits`], [`Diagnostic`], [`DiagnosticCode`],
+//!   [`Severity`], and [`OpenFlpError`].
 //!
 //! # Quick Start
 //!

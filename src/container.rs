@@ -73,6 +73,19 @@ pub struct FlpContainer<'a> {
 
 impl<'a> FlpContainer<'a> {
     /// Parses the top-level `FLhd` and `FLdt` chunk framing without copying the payload.
+    ///
+    /// # Parameters
+    /// - `input`: Complete `.flp` byte slice.
+    /// - `limits`: Safety bounds (`max_file_bytes`, `max_data_chunk_bytes`) checked before returning views.
+    ///
+    /// # Returns
+    /// A borrowed [`FlpContainer`] containing the decoded [`FlHeader`], `data_payload`, and any
+    /// trailing bytes after `FLdt`.
+    ///
+    /// # Errors
+    /// Returns [`OpenFlpError::LimitExceeded`], [`OpenFlpError::InvalidMagic`],
+    /// [`OpenFlpError::InvalidHeader`] (`chunk_size < 6` or `ppq == 0`), [`OpenFlpError::TruncatedChunk`],
+    /// or [`OpenFlpError::UnexpectedEof`].
     pub fn parse(input: &'a [u8], limits: &ParseLimits) -> Result<Self> {
         if input.len() > limits.max_file_bytes {
             return Err(OpenFlpError::LimitExceeded {

@@ -50,7 +50,18 @@ impl AutomationTarget {
         Self::decode_with_base(raw, MIXER_PLACE_BASE)
     }
 
-    /// Decodes a packed 32-bit target identifier with an explicit mixer place base (`0x2000` or `0x7000`).
+    /// Decodes a packed 32-bit target identifier using an explicit mixer place base.
+    ///
+    /// # Parameters
+    /// - `raw`: Packed `(place << 16) | param_id` integer from `eid 225`, `227`, or `216`.
+    /// - `mixer_place_base`: Era-dependent mixer base (`0x2000` in FL `< 24.2`, `0x7000` in `24.2+`).
+    ///
+    /// # Address Mapping
+    /// - `place == 0x4000`: [`AutomationTarget::Project`]
+    /// - `place >= mixer_place_base`: [`AutomationTarget::Mixer`] where
+    ///   `insert = (place - mixer_place_base) >> 6` and `slot = (place - mixer_place_base) & 0x3F`
+    /// - `place < 0x4000`: [`AutomationTarget::Channel`] (`channel = place`)
+    /// - Otherwise: [`AutomationTarget::Other`]
     pub const fn decode_with_base(raw: u32, mixer_place_base: u32) -> Self {
         let place = (raw >> 16) as u16;
         let param_id = (raw & 0xFFFF) as u16;

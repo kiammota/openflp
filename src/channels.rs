@@ -1,4 +1,8 @@
 //! Channel Rack models: samplers, generators, layers, audio clips, and automation channels.
+//!
+//! Each channel is introduced in `FLdt` by `eid 64` (`NewChannel`), typed via [`ChannelType`],
+//! and stores both decoded semantic fields (name, color, volume/pan/pitch, mixer assignment,
+//! sample reference, plugin state, envelopes, polyphony) and preserved raw struct blocks (`Arc<[u8]>`).
 
 use std::sync::Arc;
 
@@ -752,14 +756,18 @@ impl Channel {
         ch
     }
 
-    /// Sets normalized pan in `-1.0..=1.0` and keeps `raw_pan` synchronized.
+    /// Sets normalized pan in `-1.0..=1.0` (`0.0` center) and synchronizes `raw_pan` (`0..=12800`).
+    ///
+    /// Out-of-range inputs are clamped to `[-1.0, 1.0]`.
     pub fn set_pan(&mut self, pan: f32) {
         let clamped = pan.clamp(-1.0, 1.0);
         self.pan = Some(clamped);
         self.raw_pan = Some((clamped * 6400.0 + 6400.0).round().clamp(0.0, 12800.0) as u16);
     }
 
-    /// Sets normalized volume (`0.0..=2.0`, `1.0` = `12800`) and keeps `raw_volume` synchronized.
+    /// Sets normalized channel volume in `0.0..=2.0` (`1.0` = `12800`) and synchronizes `raw_volume` (`0..=25600`).
+    ///
+    /// Out-of-range inputs are clamped to `[0.0, 2.0]`. FL Studio Sampler defaults use `10000 / 12800` (~`0.781`).
     pub fn set_volume(&mut self, volume: f32) {
         let clamped = volume.clamp(0.0, 2.0);
         self.volume = Some(clamped);
@@ -771,7 +779,7 @@ impl Channel {
         self.raw_pitch = Some(cents);
     }
 
-    /// Sets/replaces the attached audio sample path (`eid 196`).
+    /// Sets or replaces the attached audio sample path (`eid 196`) and updates [`SampleReference::macro_prefix`].
     pub fn set_sample_path(&mut self, path: impl Into<String>) {
         self.sample = Some(SampleReference::new(self.index, path.into()));
     }

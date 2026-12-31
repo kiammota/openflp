@@ -12,7 +12,7 @@ Read, inspect, edit, and create `.flp` projects with a standalone Rust API.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](#requirements)
 
-[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Compatibility](#compatibility) · [Documentation](#documentation)
+[Quick start](#quick-start) · [How FLP works](#how-flp-works) · [API reference](#api-reference) · [Benchmarks](#benchmarks) · [Compatibility](#compatibility) · [Documentation](#documentation)
 
 </div>
 
@@ -20,9 +20,9 @@ Read, inspect, edit, and create `.flp` projects with a standalone Rust API.
 
 ## Overview
 
-OpenFLP exposes FL Studio projects as typed Rust data, including channels, notes, playlist clips, mixer routing, automation, and plugin state.
+OpenFLP exposes FL Studio (`.flp`) projects from FL Studio 10 through 2026.2 as typed Rust data, covering project settings, channels, patterns, notes, playlist clips, mixer routing, automation, sample references, and plugin state.
 
-Unchanged projects round-trip byte for byte. Supported edits preserve unrelated events and opaque plugin data. No FL Studio or Python installation is required.
+Unchanged projects round-trip byte for byte. Supported edits preserve unrelated events and opaque plugin data. No FL Studio or Python installation is required at runtime.
 
 ## Quick start
 
@@ -30,60 +30,59 @@ Unchanged projects round-trip byte for byte. Supported edits preserve unrelated 
 cargo add openflp
 ```
 
-### Read a project
-
 ```rust,no_run
+use openflp::patterns::Note;
 use openflp::Project;
 
 fn main() -> openflp::Result<()> {
-    let project = Project::open("song.flp")?;
-    println!("Tempo: {:.3} BPM | PPQ: {}", project.tempo(), project.ppq());
+    // Load, inspect, edit, and write to a new path (refuses overwrite by default)
+    let mut existing = Project::open("song.flp")?;
+    println!("{} BPM | {} channels | {} patterns", existing.tempo(), existing.channels().len(), existing.patterns().len());
+    existing.set_tempo_bpm(136.0)?;
+    existing.write_file("edited.flp")?;
 
-    for channel in project.channels() {
-        println!("Ch {}: {} | {:?}", channel.index, channel.name(), channel.channel_type);
-    }
-
-    for pattern in project.patterns() {
-        println!("Pattern {}: {} notes", pattern.index, pattern.notes.len());
-    }
-
-    Ok(())
-}
-```
-
-### Edit or create
-
-```rust,no_run
-use openflp::Project;
-
-fn main() -> openflp::Result<()> {
-    let mut project = Project::open("song.flp")?;
-    project.set_tempo_bpm(136.0)?;
-    project.write_file("edited.flp")?;
-
+    // Build a minimal FL Studio 2026 project programmatically
     let mut fresh = Project::new();
-    fresh.set_tempo_bpm(132.0)?;
+    let ch = fresh.add_sampler_channel("Kick", Some("Kick.wav".into()));
+    let pat = fresh.add_pattern("Beat");
+    fresh.add_note(pat, Note::new(ch, 60, 0, 48))?;
+    fresh.add_playlist_pattern_clip(0, pat, 0, 192, 1)?;
     fresh.write_file("new.flp")?;
     Ok(())
 }
 ```
 
-`write_file` refuses to overwrite existing files by default. For a fuller creation example, see [write_demo](examples/write_demo.rs).
+For a fuller creation walkthrough including automation links and mixer settings, see [write_demo](examples/write_demo.rs).
 
-## Capabilities
+## How FLP works
 
-| Area | Data |
-| --- | --- |
-| Project | Tempo, time signature, metadata, markers |
-| Channels | Samplers, instruments, levels, mixer assignments |
-| Patterns | Notes, timing, velocity, controllers |
-| Playlist | Arrangements, tracks, clips, offsets |
-| Mixer | Inserts, slots, sends, routing |
-| Automation | Points, LFO settings, links |
-| Plugins | Wrapper metadata and preserved binary state |
-| Samples | File references and FL Studio path macros |
+FL Studio stores projects as little-endian sequential event streams rather than nested trees:
 
-Coverage varies by version and field. Unsupported edits return an error; proprietary plugin internals remain opaque.
+1. **Container (`FLhd` + `FLdt`)**: `FLhd` records the project format word, declared channel count, and PPQ timebase (ticks per quarter note). `FLdt` holds a flat Type-Length-Value (TLV) event stream.
+2. **Events and version-dependent layouts**: Each event starts with a 1-byte ID determining payload framing (`1`, `2`, or `4` fixed bytes for IDs `0..=191`, or an LEB128 varint length for `192..=255`). Notable era shifts include `172` (`0xAC`), which changed from `4` bytes to **`3` bytes** in FL `25.2.3+`; text shifting from ANSI / Windows-1252 (`10.0–11.1`) to UTF-16LE (`11.5+`); Playlist clip items growing from `32` to `60`, `80`, and `88` bytes; and Mixer routing moving from fixed `105`/`127`-byte rows to trimmed dynamic arrays (`24.2+`).
+3. **Entity relationships**: Channels (`eid 64`) connect to Mixer inserts (`0` = Master) via `mixer_track`, while Pattern notes (`24`-byte records under `eid 65`) target channels via `channel_index`. Playlist items (`eid 233`) reference either channels (`raw_item_id < 0x5000`) or 1-based patterns (`raw_item_id - 0x5000`) and invert 1-based track indices (`default_tracks - track`). Mixer inserts route to other inserts through `eid 235` routing arrays and `eid 225` send gains.
+4. **Automation links**: Automation clips (`eid 234`), controller links (`eid 227`), remote MIDI links (`eid 226`), and initial parameter entries (`eid 216`/`225`) address controls via a packed 32-bit `(place << 16) | param_id`. Depending on `place`, targets map to channels (`< 0x4000`), global project controls (`0x4000`), or mixer inserts/slots (`>= mixer_place_base`, shifting from `0x2000` before FL `24.2` to `0x7000` afterward).
+5. **Plugin states and sample references**: Instruments and mixer slots pair an internal plugin name (`eid 201`) with a binary payload (`eid 213`). Third-party VST2/VST3/CLAP plugins wrap metadata and state in `"Fruity Wrapper"` TLV sub-chunks (UID, name, binary path), while native Image-Line plugins use proprietary blobs. Samples store filesystem paths or portable FL macros (`%FLStudioFactoryData%`, etc.) in `eid 196`.
+6. **How OpenFLP handles data**: Binary framing, `0xAC`, string encodings, playlist record sizes (`32/60/80/88B`), mixer routing, and core automation structures are **confirmed** on real files; FL `10.0–10.8` edge cases and FL `2026.2` (`25` mixer slots) remain **inferred / synthetic** pending real samples, and proprietary native plugin DSP internals remain opaque (`Arc<[u8]>`). OpenFLP retains the complete raw event stream, non-minimal varints, extra header/trailing bytes, and shared `Arc<[u8]>` plugin blobs so unchanged files emit byte-identical output and edited files patch only modified sections in place.
+
+See [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md) for exact offsets, event ID tables, and cross-entity addressing rules.
+
+## API reference
+
+Full item documentation lives in Rustdoc ([docs.rs/openflp](https://docs.rs/openflp)), organized by responsibility:
+
+| Responsibility | Primary entrypoints & types | Key behavior |
+| --- | --- | --- |
+| Project loading & inspection | `Project::{open, open_with_options, from_bytes, parse_with_options}`, `ProjectInfo`, `Project::{tempo, ppq, raw_events}` | Validates `ParseLimits` prior to allocation; retains uncataloged events and diagnostics |
+| Project creation & editing | `Project::{new, new_for_series, new_for_version, set_tempo_bpm, set_ppq, set_song_mode, add_sampler_channel, add_pattern, add_note, add_playlist_pattern_clip, add_playlist_channel_clip, add_automation_clip, link_automation}` | `add_playlist_*` enables Song mode on new projects; updates header/profile consistency automatically |
+| Channels & samplers | `Channel`, `ChannelType`, `ChannelParams`, `ChannelEnvelope`, `ChannelEcho`, `ChannelPolyphony`, `ChannelTracking`, `ChannelAdjust`, `RgbColor` | `set_volume`/`set_pan` sync raw integers; unparsed struct tail slices remain preserved |
+| Patterns & notes | `Pattern`, `Note`, `PatternControllerEvent`, `NOTE_RECORD_BYTES` | `24`-byte note records with slide (`0x0008`), portamento, mute, velocity, pan, fine pitch, Mod X/Y |
+| Playlist & markers | `Arrangement`, `PlaylistItem`, `PlaylistClipKind`, `PlaylistTrack`, `PlaylistTrackLink`, `PlaylistPerfSettings`, `PlaylistView`, `TimeMarker`, `TimeMarkerAction` | Enforces version bounds (`UnsupportedWrite` for fades/gain on `V32` or stretch on `< 24.2`) |
+| Mixer inserts & routing | `Mixer`, `MixerInsert`, `MixerSlot`, `MixerSend`, `MixerParamRecord` | Master at `0`; flags (`is_enabled`, `is_fx_enabled`, `dock_mode`); dynamic `0..=24` slots in `26.2` |
+| Automation & links | `AutomationClip`, `AutomationPoint`, `AutomationCurveMode`, `AutomationLfo`, `AutomationTarget`, `AutomationLink`, `LinkKind`, `RemoteControllerLink`, `InitControlEntry` | Encodes/decodes packed `(place << 16) \| param_id` for `0x2000` and `0x7000` eras |
+| Plugins & samples | `PluginState`, `PluginKind`, `FruityWrapperInfo`, `SampleReference`, `PathMacro` | Zero-copy `Arc<[u8]>` plugin state; decodes `Fruity Wrapper` TLV tags `52`/`54`/`55` |
+| Serialization & writing | `Project::{to_bytes, to_bytes_with_options, write_to, write_file, write_file_with_options}`, `WriteOptions` | Non-destructive diff patcher; `allow_overwrite: false` default (`create_new`); sibling atomic replace when `true` |
+| Profiles, diagnostics & limits | `FlVersion`, `VersionSeries`, `FormatProfile`, `compatibility_matrix`, `ParseOptions`, `ParseLimits`, `Diagnostic`, `DiagnosticCode`, `Severity`, `OpenFlpError` | Emits `PostKnownVersion` above `26.2`; explicit `UnsupportedWrite` / `LimitExceeded` errors |
 
 ## Benchmarks
 
@@ -121,37 +120,24 @@ Selected created and edited projects also rendered in FL Studio 26.1.7. Visual v
 | 2026.2 | Synthetic fixtures | Synthetic coverage |
 | Later versions | Best effort with diagnostics | Restricted |
 
-FL Studio 2026.2 layouts still need real-file validation. See the [full compatibility matrix](docs/COMPATIBILITY.md) for evidence and limitations.
+FL Studio 2026.2 layouts still need real-file validation. See the [full compatibility matrix](docs/COMPATIBILITY.md) for evidence, FL64 differential checks, PyFLP comparison results, and limitations.
 
 ## Safety
 
-- `#![forbid(unsafe_code)]` and configurable parsing and writing limits.
-- Unknown events, extra bytes and opaque plugin state are preserved on lossless round-trip.
-- Overwriting requires explicit opt-in. Platform-specific guarantees are described in [Plugins and limits](docs/PLUGINS_AND_LIMITS.md).
+- `#![forbid(unsafe_code)]` and configurable parsing and writing limits (`ParseLimits`, `WriteOptions`).
+- Unknown events, extra bytes, and opaque plugin state are preserved on lossless round-trip; unsupported direct mutations fail explicitly with `OpenFlpError::UnsupportedWrite`.
+- Overwriting requires explicit opt-in (`allow_overwrite: true`). Platform-specific guarantees and plugin limits are described in [Plugins and limits](docs/PLUGINS_AND_LIMITS.md).
 
 ## Requirements
 
 - Rust 1.80 or newer.
 - No required runtime dependencies.
-- Optional `serde` feature for serialization of the Rust model.
+- Optional `serde` feature for serialization of the Rust model:
 
 ```toml
 [dependencies]
 openflp = { version = "0.1", features = ["serde"] }
 ```
-
-## Architecture
-
-Binary framing, ordered events, version-aware interpretation and semantic patching are separate layers.
-
-| Module | Role |
-| --- | --- |
-| `container`, `reader`, `events` | Binary framing and raw events |
-| `versions`, `project` | Version profiles and project model |
-| `channels`, `patterns`, `playlist` | Arrangement data |
-| `mixer`, `automation` | Routing and control data |
-| `plugins`, `samples` | Plugin state and sample references |
-| `writer`, `diagnostics` | Serialization and diagnostics |
 
 ## Examples and development
 
@@ -165,10 +151,11 @@ cargo run --release --example validate_corpus -- --roundtrip path/to/projects
 ```bash
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
+cargo doc --no-deps --all-features
 python -m pytest python
 ```
 
-Python tools are optional and used for development and differential testing.
+Python tools under `python/` are optional and used for development and differential testing.
 
 ## Documentation
 

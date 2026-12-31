@@ -163,7 +163,27 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 
 ---
 
-## 5. Serialization & Patching Guarantees
+## 5. Relational Model & Cross-Entity Addressing
+
+FL Studio projects are flat stateful event streams where entities reference one another by numeric indices and packed 32-bit target addresses rather than nested object trees:
+
+| Relationship | Source Field | Reference / Encoding | Confidence |
+| --- | --- | --- | --- |
+| Note -> Channel | `PatternNotes` (`eid 224`) `bytes[6..8]` | Zero-based `Channel.index` (`eid 64`) | Confirmed |
+| Channel -> Mixer Insert | `ChannelTargetMixerTrack` (`eid 104`, modern) or `eid 22` (`< 24.2`) | Zero-based `MixerInsert.index` (`0` = Master) | Confirmed |
+| Playlist Item -> Pattern vs Channel | `PlaylistItems` (`eid 233`) `u16 raw_item_id` vs `u16 pattern_base` (`0x5000`) | `< pattern_base`: `Channel` clip (`id`); `>= pattern_base`: `Pattern` clip (`id - pattern_base`, 1-based) | Confirmed |
+| Playlist Item -> Track Lane | `PlaylistItems` (`eid 233`) `i32 raw_track_index` | `1`-based track `default_playlist_tracks - raw_track_index` (`199` tracks in FL 10–12, `500` in FL 20+) | Confirmed |
+| Mixer Insert -> Mixer Insert | `MixerRouting` (`eid 235`) + `MixerParams` (`eid 225`) | Non-zero byte at index `j` indicates signal routing to insert `j`; send gain lives in `eid 225` at `param 0x2000 + target` (`>= 24.2`) or `0x1f40 + target` (`< 24.2`) | Confirmed |
+| Automation Link / Init Control -> Parameter | `eid 227` / `eid 216` / `eid 225` `u32 target` | Packed `(place << 16) \| param_id`: `place == 0x4000` (Project), `place < 0x4000` (Channel `place`), `place >= mixer_place_base` (Mixer insert `(place - base) >> 6`, slot `(place - base) & 0x3F`) | Confirmed for core levels/slots; some internal `param_id`s partially interpreted |
+| Sample Reference | `SampleFileName` (`eid 196`) inside channel block | Relative, host-absolute, or portable FL path macro (`%FLStudioFactoryData%`, `%FLStudioUserData%`, `%FLStudioData%`, `%FLStudioProjectData%`) | Confirmed |
+| Plugin Identity & State | `PluginName` (`eid 201`) + `PluginData` (`eid 213`) | `Native` state is opaque proprietary bytes; `Fruity Wrapper` encloses `u32 version` + `(u32 tag, u64 len, payload)` sub-chunks (`52` UID, `54` display name, `55` binary path) | Framing confirmed; plugin DSP state opaque/inferred only |
+
+> [!NOTE]
+> **Confirmed vs. Inferred Behavior**: All container offsets, varint widths, string encoding shifts, `0xAC` 3-byte rule (`25.2.3+`), playlist record sizes (`32/60/80/88B`), and automation header/point structures above are **Confirmed** on real `.flp` files. Behavior for FL `10.0–10.8` and FL `2026.2` (`25` dynamic mixer slots `0..=24`) is **Inferred / Synthetic** from FL Studio release notes and structural continuity until matching real `.flp` projects are observed.
+
+---
+
+## 6. Serialization & Patching Guarantees
 
 1. **Lossless Round-Trip (`Project::to_bytes`)**:
    - Unmodified parsed projects emit their exact `FLhd` chunk (including non-standard `extra_bytes`), ordered `FLdt` event stream (preserving original varint encodings, uncataloged event IDs, reserved struct bytes, and opaque plugin states), and optional post-`FLdt` trailing bytes byte-for-byte identically.

@@ -169,21 +169,27 @@ impl MixerInsert {
         }
     }
 
-    /// Sets normalized insert fader volume (`0.0..=2.0`, `1.0` = `12800`) and syncs `volume_raw`.
+    /// Sets normalized insert fader volume (`0.0..=2.0`, `1.0` = `12800`) and synchronizes `volume_raw`.
+    ///
+    /// Values outside `[0.0, 2.0]` are clamped before scaling.
     pub fn set_volume(&mut self, volume: f32) {
         let clamped = volume.clamp(0.0, 2.0);
         self.volume = Some(clamped);
         self.volume_raw = Some((clamped * 12800.0).round() as i32);
     }
 
-    /// Sets normalized insert pan (`-1.0..=1.0`) and syncs `pan_raw`.
+    /// Sets normalized insert pan (`-1.0..=1.0`, `0.0` center) and synchronizes `pan_raw` (`±6400`).
+    ///
+    /// Values outside `[-1.0, 1.0]` are clamped.
     pub fn set_pan(&mut self, pan: f32) {
         let clamped = pan.clamp(-1.0, 1.0);
         self.pan = Some(clamped);
         self.pan_raw = Some((clamped * 6400.0).round() as i32);
     }
 
-    /// Sets normalized stereo separation (`-1.0..=1.0`) and syncs `stereo_separation_raw`.
+    /// Sets normalized stereo separation (`-1.0..=1.0`) and synchronizes `stereo_separation_raw` (`±64`).
+    ///
+    /// Values outside `[-1.0, 1.0]` are clamped.
     pub fn set_stereo_separation(&mut self, sep: f32) {
         let clamped = sep.clamp(-1.0, 1.0);
         self.stereo_separation = Some(clamped);
