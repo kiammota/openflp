@@ -1150,6 +1150,27 @@ impl SemanticInterpreter {
                 }
             }
         }
+
+        // Flag FL Studio trial/unlicensed fixed-event XOR obfuscation (empty eid 200 + eid 37 != 1).
+        if self.info.license_key.as_deref() == Some("") {
+            if let Some(ev37) = self
+                .unknown_events
+                .iter()
+                .find(|u| u.event.id == 37 && u.event.payload.as_u32().is_some_and(|v| v != 1))
+            {
+                self.diagnostics.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: DiagnosticCode::UnexpectedPayloadSize,
+                    offset: Some(ev37.event.offset),
+                    event_id: Some(37),
+                    context: DiagnosticContext::Project,
+                    message: format!(
+                        "Detected FL Studio trial/unlicensed fixed-event XOR obfuscation (eid 200 empty, eid 37 = {}); numeric fields may appear scrambled while raw bytes remain preserved losslessly",
+                        ev37.event.payload.as_u32().unwrap_or(0)
+                    ),
+                });
+            }
+        }
     }
 
     fn interpret(mut self, raw_events: Vec<RawEvent>, trailing_bytes: Arc<[u8]>) -> Project {
