@@ -1,6 +1,6 @@
 [project]
 name = "openflp-tools"
-version = "0.1.0"
+version = "1.0.4"
 description = "MIT-licensed reverse-engineering, inspection, and differential validation tools for OpenFLP"
 requires-python = ">=3.10"
 dependencies = []

@@ -100,29 +100,29 @@ Results depend on hardware and workload. Run locally with `cargo bench`.
 
 | Check | Result |
 | --- | --- |
-| User corpus parsing | 1,394 / 1,394 |
-| Byte-identical round-trip | 1,394 / 1,394 |
-| Controlled edits | 44 / 44 primary projects, 63 / 63 backups |
-| Isolated BPM edits | 107 / 107 |
-| Corpus size | 12,856.43 MiB · 4,587,023 events |
+| Multi-corpus parsing | **1,490 / 1,490** (`1,394` user corpus + `56` Downloads + `37` FL 10 stock + `2` `openflptests` + `NewStuff.flp`) |
+| Byte-identical round-trip | **1,490 / 1,490** |
+| Controlled edits | `44 / 44` primary user projects + `4 / 4` Downloads primary + `37 / 37` FL 10 stock + `2 / 2` `openflptests` |
+| FL Studio CLI & GUI checks | Verified across **FL Studio 10 (`10.0.0.9`)** (`FL.exe` GUI/save/WAV) and **FL Studio 2026 (`26.2.3.5893`)** (`/R /Ewav` & GUI open/save) |
+| User corpus throughput | `12,856.43 MiB` · `4,587,023` events (`~391 MiB/s` release validation) |
 
-Selected created and edited projects also rendered in FL Studio 26.1.7. Visual verification of individual controls remains separate from successful rendering.
+Selected created and edited projects also rendered to PCM WAV in both FL Studio `10.0.0.9` and FL Studio `26.2.3.5893`. Visual inspection of every DAW UI knob remains separate from lossless round-trip and WAV rendering.
 
 ## Compatibility
 
 | FL Studio | Read / lossless | Edit / create |
 | --- | --- | --- |
-| 10 | Real file: 10.9.0 | Synthetic coverage |
-| 11–12 | Real files from these eras | Synthetic coverage |
-| 20 | Real files (through 20.9.2) | Controlled edits & `Fl20` creation tested |
-| 21 | Real files from this era | Synthetic coverage |
-| 2024 | Real files | Template editing tested |
-| 2025 | Real files | Controlled edits tested |
-| 2026 / 2026.1 | Real files through 26.1.7 | Controlled edits and creation tested |
-| 2026.2 | Synthetic fixtures | Synthetic coverage |
+| 10 | Real files: `10.0.0`–`10.0.9` (+ `4.0.1`–`9.8.0`) | FL 10 (`10.0.0.9`) GUI/save/WAV verified |
+| 11–12 | Real files: `11.1.0`, `12.1.0` | Controlled edits opened/saved in `26.2.3` |
+| 20 | Real files (through `20.9.2`) | Controlled edits & `Fl20` creation WAV-rendered |
+| 21 | Real files (`21.2.1.3859`) | Controlled edits & LFO/PlaylistView verified |
+| 2024 | Real files | Template editing WAV-rendered |
+| 2025 | Real files (`25.1.6`, `25.2.3`) | Controlled edits WAV-rendered (`4/56` trial-XOR files warn cleanly) |
+| 2026 / 2026.1 | Real files (`26.1.1`, `26.1.7`) | Controlled edits, creation & WAV renders verified |
+| 2026.2 | Real `26.2.3.5893` open/save/12-slot files | `26.2.3.5893` 12-slot creation WAV-rendered (`exit=0`) |
 | Later versions | Best effort with diagnostics | Restricted |
 
-FL Studio 2026.2 layouts still need real-file validation. See the [full compatibility matrix](docs/COMPATIBILITY.md) for evidence, FL64 differential checks, PyFLP comparison results, and limitations.
+See the [full compatibility matrix](docs/COMPATIBILITY.md) for evidence, FL Studio / FL64 differential checks, PyFLP comparison results, and limitations.
 
 ## Safety
 
@@ -138,7 +138,7 @@ FL Studio 2026.2 layouts still need real-file validation. See the [full compatib
 
 ```toml
 [dependencies]
-openflp = { version = "0.1", features = ["serde"] }
+openflp = { version = "1.0.4", features = ["serde"] }
 ```
 
 ## Examples and development
