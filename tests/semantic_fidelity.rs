@@ -528,3 +528,24 @@ fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
     assert_eq!(project.mixer.inserts[1].flags_byte, Some(1));
     assert_eq!(project.mixer.inserts[1].routed_to, vec![0]);
 }
+
+#[test]
+fn real_automation_with_empty_envelope_reads_and_writes_lfo() {
+    let mut raw = vec![0; 21 + 48 + 40];
+    raw[21 + 36..21 + 40].copy_from_slice(&5u32.to_le_bytes());
+    raw[21 + 40..21 + 44].copy_from_slice(&3u32.to_le_bytes());
+    raw[21 + 48] = 2;
+    raw[21 + 52..21 + 56].copy_from_slice(&(-1i32).to_le_bytes());
+    raw[21 + 68..21 + 72].copy_from_slice(&45819i32.to_le_bytes());
+    let lfo = openflp::automation::parse_automation_lfo(&raw, 0).unwrap();
+    assert_eq!((lfo.flags, lfo.switch, lfo.speed), (2, -1, 45819));
+
+    let mut clip = openflp::AutomationClip::new(0, Vec::new());
+    clip.raw_data = raw.into();
+    clip.lfo = Some(lfo);
+    let bytes = clip.to_bytes();
+    assert_eq!(
+        openflp::automation::parse_automation_lfo(&bytes, 0),
+        Some(lfo)
+    );
+}

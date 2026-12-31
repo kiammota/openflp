@@ -264,64 +264,47 @@ pub fn parse_automation_data(
     (declared_points, points, remainder)
 }
 
-/// Decodes built-in `AutomationLfo` fields from `eid 234` header + trailing envelope/LFO block after `point_count` points.
-///
-/// Supports both real FL Studio 9-26 trailers (`tail[44..48]` sub-envelope point count followed by `count * 24` point bytes
-/// and 36-byte FL 9-10 or 40-byte FL 11-26 LFO fields) and synthetic 112-byte zero-initialized test trailers.
-pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<AutomationLfo> {
-    let body_end =
-        AUTOMATION_HEADER_BYTES.checked_add(point_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
-    if bytes.len() < body_end {
-        return None;
-    }
-    let i32_at = |s: &[u8], o: usize| -> Option<i32> {
-        s.get(o..o + 4)
-            .and_then(|b| b.try_into().ok())
-            .map(i32::from_le_bytes)
-    };
-    let tail = &bytes[body_end..];
-
-    // Real FL 9-26 layout: 44-byte envelope header, u32 sub-envelope point count at [44..48],
-    // `sub_env_count` * 24B inline points, then 36B (FL 9-10) or 40B (FL 11-26) LFO block.
-    if tail.len() >= 48 {
-        let sub_env_count = u32::from_le_bytes([tail[44], tail[45], tail[46], tail[47]]) as usize;
-        if (1..=4096).contains(&sub_env_count) {
-            let lfo_off =
-                48usize.checked_add(sub_env_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
-            if tail.len() >= lfo_off + 36 {
-                let v = &tail[lfo_off..];
-                return Some(AutomationLfo {
-                    amount: i32_at(bytes, 4)?,
-                    mode: bytes[8],
-                    flags: v[0],
-                    switch: i32_at(v, 4)?,
-                    speed: i32_at(v, 20)?,
-                    tension: i32_at(v, 24)?,
-                    skew: i32_at(v, 28)?,
-                    pulse_width: i32_at(v, 32)?,
-                    phase: i32_at(v, 36).unwrap_or(0),
-                });
-            }
+/// Finds the LFO values after the envelope header and its inline points.
+fn automation_lfo_offset(tail: &[u8]) -> Option<usize> {
+    // FL Studio stores a 44-byte envelope header followed by a point count.
+    let has_envelope_header = tail.get(36..40) == Some(&5u32.to_le_bytes())
+        && tail.get(40..44).is_some_and(|version| version != [0; 4]);
+    if let Some(count) = tail.get(44..48).filter(|_| has_envelope_header) {
+        let count = u32::from_le_bytes(count.try_into().ok()?) as usize;
+        let offset = 48usize.checked_add(count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+        if tail.len() >= offset.checked_add(36)? {
+            return Some(offset);
         }
     }
 
-    // Fallback for synthetic zero-initialized 112-byte trailers where sub_env_count == 0.
-    if tail.len() < 12 {
-        return None;
-    }
-    let env_count = u32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]) as usize;
-    let lfo_off = 12usize.checked_add(env_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
-    let v = tail.get(lfo_off..lfo_off + 44)?;
+    // Short synthetic trailers used by older callers have a smaller header.
+    let count = u32::from_le_bytes(tail.get(8..12)?.try_into().ok()?) as usize;
+    let offset = 12usize.checked_add(count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+    (tail.len() >= offset.checked_add(40)?).then_some(offset)
+}
+
+/// Decodes the LFO after the automation points and the optional envelope points.
+pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<AutomationLfo> {
+    let body_end =
+        AUTOMATION_HEADER_BYTES.checked_add(point_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+    let tail = bytes.get(body_end..)?;
+    let offset = automation_lfo_offset(tail)?;
+    let values = tail.get(offset..)?;
+    let i32_at = |data: &[u8], offset: usize| -> Option<i32> {
+        Some(i32::from_le_bytes(
+            data.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
     Some(AutomationLfo {
         amount: i32_at(bytes, 4)?,
         mode: bytes[8],
-        flags: v[0],
-        switch: i32_at(v, 4)?,
-        speed: i32_at(v, 20)?,
-        tension: i32_at(v, 24)?,
-        skew: i32_at(v, 28)?,
-        pulse_width: i32_at(v, 32)?,
-        phase: i32_at(v, 36)?,
+        flags: values[0],
+        switch: i32_at(values, 4)?,
+        speed: i32_at(values, 20)?,
+        tension: i32_at(values, 24)?,
+        skew: i32_at(values, 28)?,
+        pulse_width: i32_at(values, 32)?,
+        phase: i32_at(values, 36).unwrap_or(0),
     })
 }
 
@@ -391,32 +374,16 @@ impl AutomationClip {
         if let Some(lfo) = self.lfo {
             header[4..8].copy_from_slice(&lfo.amount.to_le_bytes());
             header[8] = lfo.mode;
-            if tail.len() >= 12 {
-                let env_count = u32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]);
-                if env_count != u32::MAX {
-                    if let Some(off) = 12usize
-                        .checked_add((env_count as usize).saturating_mul(AUTOMATION_POINT_BYTES))
-                    {
-                        if tail.len() >= off + 40 {
-                            tail[off] = lfo.flags;
-                            tail[off + 4..off + 8].copy_from_slice(&lfo.switch.to_le_bytes());
-                            tail[off + 20..off + 24].copy_from_slice(&lfo.speed.to_le_bytes());
-                            tail[off + 24..off + 28].copy_from_slice(&lfo.tension.to_le_bytes());
-                            tail[off + 28..off + 32].copy_from_slice(&lfo.skew.to_le_bytes());
-                            tail[off + 32..off + 36]
-                                .copy_from_slice(&lfo.pulse_width.to_le_bytes());
-                            tail[off + 36..off + 40].copy_from_slice(&lfo.phase.to_le_bytes());
-                        }
-                    }
-                } else if tail.len() >= 112 {
-                    let off = tail.len() - 40;
-                    tail[off] = lfo.flags;
-                    tail[off + 4..off + 8].copy_from_slice(&lfo.switch.to_le_bytes());
-                    tail[off + 20..off + 24].copy_from_slice(&lfo.speed.to_le_bytes());
-                    tail[off + 24..off + 28].copy_from_slice(&lfo.tension.to_le_bytes());
-                    tail[off + 28..off + 32].copy_from_slice(&lfo.skew.to_le_bytes());
-                    tail[off + 32..off + 36].copy_from_slice(&lfo.pulse_width.to_le_bytes());
-                    tail[off + 36..off + 40].copy_from_slice(&lfo.phase.to_le_bytes());
+            if let Some(offset) = automation_lfo_offset(&tail) {
+                let values = &mut tail[offset..];
+                values[0] = lfo.flags;
+                values[4..8].copy_from_slice(&lfo.switch.to_le_bytes());
+                values[20..24].copy_from_slice(&lfo.speed.to_le_bytes());
+                values[24..28].copy_from_slice(&lfo.tension.to_le_bytes());
+                values[28..32].copy_from_slice(&lfo.skew.to_le_bytes());
+                values[32..36].copy_from_slice(&lfo.pulse_width.to_le_bytes());
+                if values.len() >= 40 {
+                    values[36..40].copy_from_slice(&lfo.phase.to_le_bytes());
                 }
             }
         }
