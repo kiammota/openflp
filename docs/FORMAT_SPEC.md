@@ -86,7 +86,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `207` | `ProjectAuthor` | Text | Confirmed |
 | `231` | `ChannelGroupName` | Text | Confirmed |
 | `237` | `ProjectTimestamp` | 16B `WorkTime` (`f64 started_days`, `f64 spent_days`) | Confirmed |
-| `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view (`zoom_x` `f64 @ 12..20`) / `8B` `(mode, root)` | Confirmed |
+| `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view (`scroll_x` `f64 @ 4..12`, `zoom_x` `f64 @ 12..20`, `scroll_y` `i32 @ 20..24`, `track_height` `i32 @ 24..28`) / `8B` `(mode, root)` | Confirmed |
 
 ### Channel Rack Events (`64` `NewChannel`)
 | ID | Name | Format / Notes | Confidence |
@@ -162,7 +162,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 ### Automation & Init Controls (`216`, `226`, `227`, `230`, `234`)
 - **`216` (`InitControlValues`)**: Array of **12-byte** `(u32 head, u32 target_id, i32 raw_value)` initial parameter entries.
 - **`227` (`AutomationLink`)** + **`230` (`LinkFormula`)**: `20`-byte link records (`flags_and_output` with `0x8000` marking internal controller vs automation clip, `source_id`, `target_id`, `smoothing`) plus optional mapping formula text.
-- **`234` (`AutomationData`)**: `21`-byte header (`count` at bytes `17..21`) + `count` × **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u8 mode`, `u8 reserved[2]`, `u8 flag`) + trailing `112`/`136`-byte LFO/envelope block. Confirmed across 2,227 clips in FL 10–26.
+- **`234` (`AutomationData`)**: `21`-byte header (`count` at bytes `17..21`, LFO amount `bytes[4..8]`, LFO combine mode `bytes[8]`) + `count` × **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u8 mode`, `u8 reserved[2]`, `u8 flag`) + trailing envelope/LFO tail (`44B` header with `sub_env_count` `u32` at `tail[44..48]`, `sub_env_count` × `24B` points, then `36B` FL 9–10 / `40B` FL 11–26 LFO block). Confirmed across 2,227+ clips in FL 10–26.
 - **`226` (`RemoteControllerLink`)**: `20`-byte remote MIDI link records (`source_id`, `parameter_id`, `destination`).
 
 ---
