@@ -85,7 +85,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `206` | `ProjectGenre` | Text | Confirmed |
 | `207` | `ProjectAuthor` | Text | Confirmed |
 | `231` | `ChannelGroupName` | Text | Confirmed |
-| `237` | `ProjectTimestamp` | 16B timestamp struct | Partially Interpreted |
+| `237` | `ProjectTimestamp` | 16B `WorkTime` (`f64 started_days`, `f64 spent_days`) | Confirmed |
 | `242` / `243` | `PlaylistView` / `ScaleHighlight` | `28B` view / `8B` `(mode, root)` | Confirmed |
 
 ### Channel Rack Events (`64` `NewChannel`)
@@ -107,14 +107,15 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 | `201` | `PluginName` | Text internal plugin name | Confirmed |
 | `203` | `ObjectName` | Channel name (FL 12+) | Confirmed |
 | `209` / `138` | `ChannelEcho` / `ChannelEchoMod` | `20B` `(feed, pan, pitch, count, time)` + `mod_y`/`mod_x` | Confirmed |
+| `212` | `WindowPositions` | CPU switches at `bytes[16]` (`0x40` threaded, `0x20` smart_disable) | Confirmed |
 | `213` | `PluginData` | Native or `Fruity Wrapper` state blob | Partially Interpreted |
 | `218` | `ChannelEnvelope` | 17×`i32` (`68B`): `flags`, `enabled` (`-1`/`0`), `delay..amount`, LFO & tensions (`raw` preserved) | Confirmed |
 | `219` | `ChannelLevels` | `24B`: `i32` pan (`6400` center), `i32` volume (`0..12800`), `i32` pitch (cents) | Confirmed |
 | `221` | `ChannelPolyphony` | `max_voices`, `slide_time`, `flags` | Confirmed |
 | `228` | `ChannelTracking` | `16B` `(middle_value, pan, mod_x, mod_y)` (volume, key) | Confirmed |
 | `229` | `ChannelAdjust` | `20B` misc level offsets `(pan, vol, -, mod_x, mod_y)` | Confirmed |
-| `251` | `ChannelLoopPoints` | `8B` `(start_frame, end_frame)` | Confirmed |
-| `215` | `ChannelParams` | Extended channel struct preserved raw | Partially Interpreted |
+| `251` | `ChannelLoopPoints` | `43B` (`bytes[4..20]` `i64 start, end` frames) or legacy `8B` `(u32, u32)` | Confirmed |
+| `215` | `ChannelParams` | `112B`..`168B`: arp (`40..60`,`92`), `key_range` (`68..76`), `declick` (`83`), `stretch` (`96..112`), `sample_start/len/offset` (`128..152`), `raw` preserved | Confirmed |
 
 ### Pattern & Note Events (`65` `NewPattern`)
 - **`193` (`PatternName`)**: Text

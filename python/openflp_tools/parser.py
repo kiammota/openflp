@@ -69,11 +69,15 @@ class FlpInspection:
         patterns: list[dict[str, Any]] = []
         mixer_inserts = 0
         mixer_volumes: dict[int, float] = {}
+        mixer_stereo_sep: dict[int, float] = {}
+        automations: list[dict[str, Any]] = []
         playlist_item_count = 0
 
         cur_ch: dict[str, Any] | None = None
         cur_pat: dict[str, Any] | None = None
         in_mixer = False
+        t2 = self.version_tuple[:2] if self.version_tuple else (26, 1)
+        mixer_base = 0x2000 if t2 < (24, 2) else 0x7000
 
         for ev in self.events:
             eid = ev.event_id
@@ -112,10 +116,22 @@ class FlpInspection:
                 cur_ch["plugin"] = decode_text(ev.payload, self.string_encoding)
             elif eid == 104 and cur_ch is not None and not in_mixer:
                 cur_ch["mixer_track"] = ev.as_int()
+            elif eid == 22 and mixer_base == 0x2000 and cur_ch is not None and not in_mixer:
+                if cur_ch["mixer_track"] is None:
+                    signed = ev.payload[0] - 256 if ev.payload and ev.payload[0] >= 128 else (ev.payload[0] if ev.payload else -1)
+                    if signed >= 0:
+                        cur_ch["mixer_track"] = signed
             elif eid == 219 and cur_ch is not None and not in_mixer and len(ev.payload) >= 12:
                 pan_i, vol_i, _pitch_i = struct.unpack_from("<iii", ev.payload, 0)
                 cur_ch["pan"] = (pan_i - 6400) / 6400.0
                 cur_ch["volume"] = vol_i / 12800.0
+            elif eid == 234 and len(ev.payload) >= 21:
+                decl = int.from_bytes(ev.payload[17:21], "little")
+                avail = (len(ev.payload) - 21) // 24
+                automations.append({
+                    "channel_index": cur_ch["index"] if cur_ch is not None else 0,
+                    "point_count": min(decl, avail),
+                })
             elif eid == 193 and cur_pat is not None:
                 cur_pat["name"] = decode_text(ev.payload, self.string_encoding)
             elif eid == 224 and cur_pat is not None:
@@ -129,8 +145,12 @@ class FlpInspection:
                     _head, target, val = struct.unpack_from("<IIi", ev.payload, off)
                     place = target >> 16
                     param = target & 0xFFFF
-                    if place >= 0x7000 and param == 0x1FC0:
-                        mixer_volumes[(place - 0x7000) >> 6] = val / 12800.0
+                    if place >= mixer_base and not (mixer_base != 0x2000 and place == 0x4000):
+                        ins_idx = (place - mixer_base) >> 6
+                        if param == 0x1FC0:
+                            mixer_volumes[ins_idx] = val / 12800.0
+                        elif param == 0x1FC2:
+                            mixer_stereo_sep[ins_idx] = max(-1.0, min(1.0, val / 64.0))
 
         return {
             "ppq": self.header.ppq,
@@ -141,9 +161,11 @@ class FlpInspection:
             "time_signature": [ts_num, ts_den],
             "channels": channels,
             "patterns": patterns,
+            "automations": automations,
             "playlist_item_count": playlist_item_count,
             "mixer_insert_count": mixer_inserts,
             "mixer_volumes": mixer_volumes,
+            "mixer_stereo_sep": mixer_stereo_sep,
             "raw_event_count": len(self.events),
         }
 

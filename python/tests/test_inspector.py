@@ -47,7 +47,26 @@ def build_synthetic_flp(version: str = "26.1.7.5654", tempo_millis: int = 128000
     events.extend([224, len(note)])
     events.extend(note)
 
-    header = b"FLhd" + struct.pack("<IHHH", 6, 0, 1, ppq)
+    # 64: NewChannel 1 (AutomationClip) + 234 (21B header + 2 points + 112B tail)
+    events.append(64)
+    events.extend(struct.pack("<H", 1))
+    events.extend([21, 5])
+    auto_hdr = bytearray(21)
+    auto_hdr[17:21] = struct.pack("<I", 2)
+    pt0 = struct.pack("<ddfBBBB", 0.0, 0.25, 0.0, 0, 0, 0, 0)
+    pt1 = struct.pack("<ddfBBBB", 4.0, 0.75, 0.5, 2, 0, 0, 2)
+    auto_payload = bytes(auto_hdr) + pt0 + pt1 + (b"\x00" * 112)
+    events.extend([234, len(auto_payload) & 0x7F | 0x80, len(auto_payload) >> 7])
+    events.extend(auto_payload)
+
+    # 236 + 225 mixer stereo separation (-32 => -0.5)
+    events.extend([236, 12])
+    events.extend(b"\x00" * 12)
+    mp = struct.pack("<IIi", 0, 0x7000 << 16 | 0x1FC2, -32)
+    events.extend([225, len(mp)])
+    events.extend(mp)
+
+    header = b"FLhd" + struct.pack("<IHHH", 6, 0, 2, ppq)
     data_chunk = b"FLdt" + struct.pack("<I", len(events)) + bytes(events)
     return header + data_chunk
 
@@ -59,6 +78,8 @@ def test_inspect_modern_and_legacy_synthetic_flps() -> None:
     assert summary["tempo_bpm"] == pytest.approx(132.0)
     assert summary["channels"][0]["name"] == "Kick"
     assert summary["patterns"][0]["note_count"] == 1
+    assert summary["automations"][0]["point_count"] == 2
+    assert summary["mixer_stereo_sep"][0] == pytest.approx(-0.5)
 
     legacy = inspect_bytes(build_synthetic_flp("20.8.3.2304", 140000, 96))
     assert legacy.summary_dict()["tempo_bpm"] == pytest.approx(140.0)

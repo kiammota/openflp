@@ -97,6 +97,10 @@ fn verifies_concrete_musical_values_end_to_end() {
     w.u16(80, (-200i16) as u16); // -200 cents main pitch
     w.utf16(194, "Semantic Fixture");
     w.utf16(207, "OpenFLP Suite");
+    let mut ts = [0u8; 16];
+    ts[0..8].copy_from_slice(&46000.5f64.to_le_bytes());
+    ts[8..16].copy_from_slice(&0.25f64.to_le_bytes());
+    w.var(237, &ts);
 
     // Init controls (eid 216): channel 0 volume initialized to 9600
     let mut init_rec = Vec::new();
@@ -126,15 +130,39 @@ fn verifies_concrete_musical_values_end_to_end() {
     levels[4..8].copy_from_slice(&6400i32.to_le_bytes());
     levels[8..12].copy_from_slice(&300i32.to_le_bytes());
     w.var(219, &levels);
+    w.u32(143, 9); // RESAMPLE | USE_LOOP
+    let mut ch_params = vec![0u8; 168];
+    ch_params[83] = 2; // declick mode 2
+    ch_params[68..72].copy_from_slice(&36i32.to_le_bytes()); // key_range low C3
+    ch_params[72..76].copy_from_slice(&84i32.to_le_bytes()); // key_range high C7
+    ch_params[96..100].copy_from_slice(&384.0f32.to_le_bytes()); // 2 beats stretch
+    ch_params[100..104].copy_from_slice(&(-200i32).to_le_bytes());
+    ch_params[108..112].copy_from_slice(&(-1i32).to_le_bytes()); // Realtime stretch
+    ch_params[128..136].copy_from_slice(&0.0f64.to_le_bytes());
+    ch_params[136..144].copy_from_slice(&1.0f64.to_le_bytes());
+    ch_params[144..152].copy_from_slice(&0.125f64.to_le_bytes());
+    w.var(215, &ch_params);
+
+    let mut env = [0u8; 68];
+    let env_vals = [
+        4i32, -1, 100, 500, 20000, 30000, 96, 1500, 0, 100, 20000, 42, 32950, 1, 16, -24, 32,
+    ];
+    for (idx, val) in env_vals.iter().enumerate() {
+        env[idx * 4..idx * 4 + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    w.var(218, &env);
     w.utf16(196, r"%FLStudioFactoryData%\Data\Patches\Snare.wav");
     w.var(251, &[10, 0, 0, 0, 200, 0, 0, 0]); // loop points (10, 200)
 
-    // Channel 1: Fruity Wrapper VST3 generator
+    // Channel 1: Fruity Wrapper VST3 generator + WindowPositions CPU flags (eid 212)
     w.u16(64, 1);
     w.u8(21, 2);
     w.utf16(201, "Fruity Wrapper");
     w.utf16(203, "Serum Lead");
     w.u16(104, 3);
+    let mut win212 = vec![0u8; 20];
+    win212[16] = 0x60; // threaded (0x40) | smart_disable (0x20)
+    w.var(212, &win212);
     let mut wrap = Vec::new();
     wrap.extend_from_slice(&12u32.to_le_bytes());
     wrap.extend_from_slice(&54u32.to_le_bytes());
@@ -156,7 +184,13 @@ fn verifies_concrete_musical_values_end_to_end() {
     auto.extend_from_slice(&0.9f64.to_le_bytes());
     auto.extend_from_slice(&(-0.5f32).to_le_bytes());
     auto.extend_from_slice(&2u32.to_le_bytes()); // Hold
-    auto.extend_from_slice(&[0u8; 112]);
+    let mut tail = vec![0u8; 112];
+    // LFO values start at tail[12..56] when env_count=0
+    tail[12] = 0x02; // flags: global phase
+    tail[16..20].copy_from_slice(&(-1i32).to_le_bytes()); // switch: on
+    tail[32..36].copy_from_slice(&45819i32.to_le_bytes()); // speed: 1 cycle/beat
+    auto[4..8].copy_from_slice(&64i32.to_le_bytes()); // amount: 64
+    auto.extend_from_slice(&tail);
     w.var(234, &auto);
 
     // Pattern 1: 2 notes (one slide, one normal)
@@ -213,6 +247,18 @@ fn verifies_concrete_musical_values_end_to_end() {
     c1[64..72].copy_from_slice(&1.0f64.to_le_bytes());
     w.var(233, &pl);
 
+    let mut tr1 = vec![0u8; 70];
+    tr1[0..4].copy_from_slice(&1u32.to_le_bytes());
+    tr1[12] = 1; // enabled
+    tr1[22..26].copy_from_slice(&2i32.to_le_bytes()); // perf motion
+    tr1[46] = 1; // grouped
+    tr1[49..53].copy_from_slice(&3i32.to_le_bytes()); // instrument link
+    tr1[53..57].copy_from_slice(&(-1i32).to_le_bytes());
+    tr1[57..61].copy_from_slice(&1i32.to_le_bytes()); // linked to channel 1
+    tr1[61] = 1; // not collapsed
+    w.var(238, &tr1);
+    w.utf16(239, "Lead Lane");
+
     w.u32(148, (8u32 << 24) | 768);
     w.u8(33, 5);
     w.u8(34, 4);
@@ -221,7 +267,14 @@ fn verifies_concrete_musical_values_end_to_end() {
     // Mixer inserts 0..=3 + eid 225 params (volume, pan, stereo sep, send, slot enable/mix)
     w.u16(103, 4);
     for ins in 0..4usize {
-        w.var(236, &[0, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0, 0, 0]);
+        let mut mx = [0u8; 12];
+        mx[4] = 0x0C; // enabled + slots_enabled
+        if ins == 2 {
+            mx[0..4].copy_from_slice(&4.5f32.to_le_bytes()); // latency_out_ms
+            mx[5] = 0x0C; // separator (0x04) | mute_lock (0x08)
+            mx[8..12].copy_from_slice(&(-1.25f32).to_le_bytes()); // latency_in_ms
+        }
+        w.var(236, &mx);
         if ins == 2 {
             w.utf16(204, "Snare Bus");
             w.u16(98, 0);
@@ -256,6 +309,9 @@ fn verifies_concrete_musical_values_end_to_end() {
     assert_eq!(proj.info.time_signature.denominator, 2);
     assert_eq!(proj.info.shuffle, 24);
     assert_eq!(proj.info.main_pitch, Some(-200));
+    let wt = proj.info.work_time.expect("work_time decoded");
+    assert!((wt.started_days - 46000.5).abs() < 1e-9);
+    assert!((wt.spent_days - 0.25).abs() < 1e-9);
 
     // Channels
     let ch0 = &proj.channels[0];
@@ -266,7 +322,21 @@ fn verifies_concrete_musical_values_end_to_end() {
     assert_eq!(ch0.raw_pitch, Some(300));
     assert_eq!(ch0.root_note, Some(62));
     assert_eq!(ch0.fine_tune_cents, Some(-25));
+    assert_eq!(ch0.sampler_flags, Some(9));
     assert_eq!(ch0.loop_points, Some((10, 200)));
+    assert_eq!(ch0.loop_points_i64, Some((10, 200)));
+    let p0 = ch0.params.as_ref().expect("channel params decoded");
+    assert_eq!(p0.declick_mode, Some(2));
+    assert_eq!(p0.key_range, Some([36, 84]));
+    assert_eq!(p0.stretch_mode, Some(-1));
+    assert_eq!(p0.stretch_pitch_cents, Some(-200));
+    assert!((p0.sample_start_offset.unwrap() - 0.125).abs() < 1e-9);
+    assert!(ch0.envelopes[0].enabled);
+    assert_eq!(ch0.envelopes[0].attack, 500);
+    assert_eq!(ch0.envelopes[0].sustain, 96);
+    assert_eq!(ch0.envelopes[0].lfo_amount, 42);
+    assert_eq!(ch0.envelopes[0].lfo_shape, 1);
+    assert_eq!(ch0.envelopes[0].release_tension, 32);
     assert_eq!(
         ch0.sample.as_ref().unwrap().macro_prefix,
         Some(PathMacro::FactoryData)
@@ -276,6 +346,8 @@ fn verifies_concrete_musical_values_end_to_end() {
     assert_eq!(ch1.channel_type, ChannelType::Generator);
     assert_eq!(ch1.plugin.kind, PluginKind::FruityWrapper);
     assert_eq!(ch1.plugin.display_name(), "Serum");
+    assert_eq!(ch1.plugin.cpu_threaded, Some(true));
+    assert_eq!(ch1.plugin.cpu_smart_disable, Some(true));
 
     // Pattern & Notes
     let pat = &proj.patterns[0];
@@ -302,10 +374,23 @@ fn verifies_concrete_musical_values_end_to_end() {
     assert_eq!(arr.markers.len(), 1);
     assert_eq!(arr.markers[0].action, TimeMarkerAction::TimeSignature);
     assert_eq!(arr.markers[0].numerator, Some(5));
+    assert_eq!(arr.tracks.len(), 1);
+    assert_eq!(arr.tracks[0].name.as_deref(), Some("Lead Lane"));
+    assert_eq!(arr.tracks[0].grouped, Some(true));
+    assert_eq!(arr.tracks[0].collapsed, Some(false));
+    let link0 = arr.tracks[0].track_link.expect("track link");
+    assert_eq!(link0.kind, 3);
+    assert_eq!(link0.channel_index, Some(1));
+    assert_eq!(arr.tracks[0].performance.unwrap().motion, 2);
 
     // Mixer
     assert_eq!(proj.mixer.declared_insert_count, Some(4));
     let ins2 = &proj.mixer.inserts[2];
+    assert_eq!(ins2.is_enabled(), Some(true));
+    assert_eq!(ins2.is_separator(), Some(true));
+    assert_eq!(ins2.is_mute_locked(), Some(true));
+    assert!((ins2.latency_out_ms.unwrap() - 4.5).abs() < 1e-4);
+    assert!((ins2.latency_in_ms.unwrap() - (-1.25)).abs() < 1e-4);
     assert_eq!(ins2.name.as_deref(), Some("Snare Bus"));
     assert_eq!(ins2.routed_to, vec![0, 3]);
     assert!((ins2.volume.unwrap() - 0.5).abs() < 1e-4);
@@ -333,6 +418,11 @@ fn verifies_concrete_musical_values_end_to_end() {
         proj.automations[0].points[1].mode,
         AutomationCurveMode::Hold
     );
+    let lfo = proj.automations[0].lfo.expect("automation lfo decoded");
+    assert_eq!(lfo.amount, 64);
+    assert_eq!(lfo.switch, -1);
+    assert_eq!(lfo.speed, 45819);
+    assert_eq!(lfo.flags, 0x02);
     assert_eq!(proj.automations[0].targets.len(), 1);
     assert_eq!(proj.automation_links[0].kind, LinkKind::AutomationClip);
     assert_eq!(proj.automation_links[0].formula.as_deref(), Some("1-Input"));

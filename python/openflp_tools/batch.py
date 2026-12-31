@@ -90,6 +90,28 @@ def compare_with_rust(flp_path: str | Path, repo_root: str | Path) -> dict[str, 
         if py_ch["volume"] is not None and ru_ch["volume"] is not None:
             if abs(py_ch["volume"] - ru_ch["volume"]) > 1e-3:
                 mismatches.append(f"channel {py_ch['index']} volume mismatch")
+        if py_ch["mixer_track"] is not None and ru_ch["mixer_track"] is not None:
+            if py_ch["mixer_track"] != ru_ch["mixer_track"]:
+                mismatches.append(f"channel {py_ch['index']} mixer_track mismatch")
+    for py_pat, ru_pat in zip(py_summary["patterns"], rust_summary["patterns"]):
+        if py_pat["note_count"] != ru_pat["note_count"]:
+            mismatches.append(
+                f"pattern {py_pat['index']} note_count mismatch: py={py_pat['note_count']} rust={ru_pat['note_count']}"
+            )
+    if len(py_summary["automations"]) != len(rust_summary["automations"]):
+        mismatches.append(
+            f"automation count mismatch: py={len(py_summary['automations'])} rust={len(rust_summary['automations'])}"
+        )
+    for idx, (py_au, ru_au) in enumerate(zip(py_summary["automations"], rust_summary["automations"])):
+        if py_au["point_count"] != ru_au["point_count"]:
+            mismatches.append(
+                f"automation {idx} point_count mismatch: py={py_au['point_count']} rust={ru_au['point_count']}"
+            )
+    for ins_idx, sep in py_summary["mixer_stereo_sep"].items():
+        inserts = rust_summary["mixer"]["inserts"]
+        if ins_idx < len(inserts) and inserts[ins_idx]["stereo_separation"] is not None:
+            if abs(sep - inserts[ins_idx]["stereo_separation"]) > 1e-3:
+                mismatches.append(f"mixer {ins_idx} stereo_separation mismatch")
     if py_summary["raw_event_count"] != rust_summary["raw_event_count"]:
         mismatches.append(
             f"raw_event_count mismatch: py={py_summary['raw_event_count']} rust={rust_summary['raw_event_count']}"
