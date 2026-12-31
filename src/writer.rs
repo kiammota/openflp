@@ -932,8 +932,10 @@ fn patch_raw_events(project: &Project, baseline: &Project) -> Result<Vec<RawEven
             .find(|a| a.channel_index == ch.index);
         let orig_match = baseline
             .channels
-            .iter()
-            .position(|bc| bc.index == ch.index)
+            .get(ci)
+            .filter(|bc| bc.index == ch.index)
+            .map(|_| ci)
+            .or_else(|| baseline.channels.iter().position(|bc| bc.index == ch.index))
             .or_else(|| (ci < blocks.channels.len()).then_some(ci))
             .and_then(|orig_i| {
                 Some((
@@ -974,8 +976,15 @@ fn patch_raw_events(project: &Project, baseline: &Project) -> Result<Vec<RawEven
     for (pi, pat) in project.patterns.iter().enumerate() {
         let orig_match = baseline
             .patterns
-            .iter()
-            .position(|bp| bp.index == pat.index)
+            .get(pi)
+            .filter(|bp| bp.index == pat.index)
+            .map(|_| pi)
+            .or_else(|| {
+                baseline
+                    .patterns
+                    .iter()
+                    .position(|bp| bp.index == pat.index)
+            })
             .or_else(|| (pi < blocks.patterns.len()).then_some(pi))
             .and_then(|orig_i| {
                 Some((
@@ -1042,8 +1051,15 @@ fn patch_raw_events(project: &Project, baseline: &Project) -> Result<Vec<RawEven
         for (ai, arr) in project.arrangements.iter().enumerate() {
             let orig_match = baseline
                 .arrangements
-                .iter()
-                .position(|ba| ba.index == arr.index)
+                .get(ai)
+                .filter(|ba| ba.index == arr.index)
+                .map(|_| ai)
+                .or_else(|| {
+                    baseline
+                        .arrangements
+                        .iter()
+                        .position(|ba| ba.index == arr.index)
+                })
                 .or_else(|| (ai < blocks.arrangements.len()).then_some(ai))
                 .and_then(|orig_i| {
                     Some((

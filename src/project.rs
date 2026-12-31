@@ -331,21 +331,24 @@ impl Project {
         let insert_count = match profile.mixer_routing_layout {
             crate::versions::MixerRoutingLayout::Fixed105 => 105,
             crate::versions::MixerRoutingLayout::Fixed127 => 127,
-            crate::versions::MixerRoutingLayout::DynamicTrimmed => 126,
+            crate::versions::MixerRoutingLayout::DynamicTrimmed => 18,
         };
+        let is_dynamic =
+            profile.mixer_routing_layout == crate::versions::MixerRoutingLayout::DynamicTrimmed;
         let mut inserts = Vec::with_capacity(insert_count);
         for idx in 0..insert_count {
+            let is_master = idx == 0;
+            let is_current = is_dynamic && idx + 1 == insert_count;
             let mut ins = MixerInsert::new(idx);
-            ins.param_flags = Some(if idx + 1 == insert_count && insert_count == 126 {
-                0x0C
-            } else {
-                0x4C
-            });
+            ins.param_flags = Some(if is_master || is_current { 0x0C } else { 0x4C });
+            if is_master {
+                ins.output = Some(0);
+            }
             ins.volume = Some(1.0);
             ins.volume_raw = Some(12800);
             ins.pan = Some(0.0);
             ins.pan_raw = Some(0);
-            if idx > 0 && !(idx + 1 == insert_count && insert_count == 126) {
+            if !is_master && !is_current {
                 ins.routed_to = vec![0];
             }
             inserts.push(ins);
