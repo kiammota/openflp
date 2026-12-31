@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-31
+
+### Changed
+
+- Accelerated event framing, varints, string decoding and fixed-size semantic records. Reuse identical small payloads and avoid repeated plugin-state parsing.
+- Improved mixer lookup and routing with bounded preallocation and portable safe Rust.
+- Added streaming throughput measurements and regression coverage for large mixer event counts and string boundaries.
+
+### Validation
+
+- All 1,395 local FLPs parsed and round-tripped byte-for-byte. Controlled edits passed on 45 primary projects and 39 selected backups, including 84 isolated tempo edits.
+- Windows x86-64 release benchmarks and limitations are documented in [performance results](docs/PERFORMANCE_0.1.2.md).
 ## [0.1.1] - 2026-12-31
 
 ### Fixed
