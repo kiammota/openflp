@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.2] - 2026-12-31
 
+### Fixed
+
+- **FL Studio 10 compatibility & fidelity (`versions`, `playlist`, `project`, `writer`)**:
+  - Updated `FormatProfile::for_version` for pre-FL 11 releases: `default_playlist_tracks = 99` (`< 11.0`, matching empirical `99 - track` clip coordinates `72..=98` in `10.0.0`–`10.0.9`), `playlist_track_bytes = 22` (`9.8.0..11.0`) and `16` (`< 9.8.0`), and `max_mixer_slots = 8` (`< 11.0`).
+  - Removed the `47`-byte minimum clamp in `PlaylistTrack::to_bytes` (`target_len = track_bytes.max(16)`) so FL `8.5`–`10.0.9` track serialization writes canonical `16B`/`22B` structs cleanly.
+  - Added legacy mixer slot decoding (`SemanticInterpreter`) and serialization (`writer`) for pre-FL 11 projects that omit `eid 98` (`MixerSlotIndex`) and encode populated FX slots as `eid 201` (`PluginName`) + `eid 212` (`WindowPositions`, `[insert_idx, slot_idx, 2]`) + `eid 213` (`PluginData`).
+  - Switched pre-FL 11 project creation and missing-tempo edits in `writer.rs` from `eid 156` (`TempoMillis`) to `eid 66` (`TempoLegacy`), matching real `FL Studio 10.0.0.9` (`FL.exe`) behavior which ignores `eid 156` and reads/saves `eid 66`.
+
 ### Changed
 
 - Accelerated event framing, varints, string decoding and fixed-size semantic records. Reuse identical small payloads and avoid repeated plugin-state parsing.
@@ -15,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Validation
 
-- All 1,395 local FLPs parsed and round-tripped byte-for-byte. Controlled edits passed on 45 primary projects and 39 selected backups, including 84 isolated tempo edits.
+- Validated against **37 / 37** real FL Studio stock `.flp` files (`4.0.1`–`10.0.9`, including `NewStuff.flp` saved by `10.0.9` and `Basic with limiter.flp` saved by `10.0.0`), plus opening, editing, re-saving, and rendering temporary copies (`05_created_fl10`, edited `Basic`, and `NewStuff`) directly in installed `FL Studio 10` (`FL.exe` / `FLEngine.dll 10.0.0.9`).
+- All 1,395 local modern FLPs also parsed and round-tripped byte-for-byte. Controlled edits passed on 45 primary projects and 39 selected backups, including 84 isolated tempo edits.
 - Windows x86-64 release benchmarks and limitations are documented in [performance results](docs/PERFORMANCE_0.1.2.md).
 ## [0.1.1] - 2026-12-31
 

@@ -2,8 +2,8 @@
 
 `openflp` separates compatibility by **operation** (Parsing, Lossless Round-Trip, Typed Editing, Project Creation, and FL Studio Acceptance) and **validation tier**:
 
-- **Validated (Real Files)**: Verified against real `.flp` projects (including factory demos and a private corpus of 1,394 real projects spanning builds `25.1.6.4997`, `25.2.3.5171`, `26.1.1.5547`, and `26.1.7.5654`).
-- **FL64 CLI Verified**: Accepted and rendered cleanly to `.wav` audio (`exit = 0`) by `FL Studio 2026` (`FL64.exe 26.1.7.5654 /R /Ewav`).
+- **Validated (Real Files)**: Verified against real `.flp` projects (including 37 FL Studio 10 stock/demo `.flp` files spanning `4.0.1`–`10.0.9` plus a private corpus of 1,395 real projects spanning `20.9.2`, `25.1.6.4997`, `25.2.3.5171`, `26.1.1.5547`, and `26.1.7.5654`).
+- **FL 10 / FL64 Verified**: Accepted, re-saved, and rendered cleanly to `.wav` audio by real `FL Studio 10` (`FL.exe` / `FLEngine.dll 10.0.0.9`) or `FL Studio 2026` (`FL64.exe 26.1.7.5654 /R /Ewav`).
 - **Synthetic Tested**: Verified via synthetic test fixtures and differential Python inspection (awaiting real `.flp` or FL Studio confirmation).
 - **Partially Interpreted**: Stream and major entities parse/round-trip cleanly; some version-specific fields remain raw/opaque.
 - **Unknown**: Not yet observed; versions above `26.2` emit `DiagnosticCode::PostKnownVersion`.
@@ -12,9 +12,9 @@
 
 ## Matrix
 
-| Version Range | Series | Parsing | Lossless Round-Trip | Typed Editing | Project Creation | FL Studio Acceptance (`FL64.exe`) | Key Structural Notes |
+| Version Range | Series | Parsing | Lossless Round-Trip | Typed Editing | Project Creation | FL Studio Acceptance (`FL.exe` / `FL64.exe`) | Key Structural Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `10.0 – 10.9` | `Fl10` | Partial (`10.9.0`) | Validated (Real Files) | Synthetic Tested | Synthetic Tested | Not tested (install unavailable) | ANSI strings; 32B playlist items; 47B tracks; 105×5B mixer |
+| `10.0 – 10.0.9` | `Fl10` | **Validated (Real Files)** | **Validated (Real Files)** | **Validated (Real Files)** | **FL 10 Verified** (`Fl10` -> WAV & re-save) | **FL 10 Verified** (`FL.exe 10.0.0.9` GUI + Save + WAV) | ANSI strings; `eid 66` integer tempo; 32B items (99 tracks); 22B tracks; 105×5B mixer; 8 FX slots (`201`+`212`, no `eid 98`) |
 | `11.0 – 11.1` | `Fl11` | Validated (Real Files) | Validated (Real Files) | Synthetic Tested | Synthetic Tested | Not tested (install unavailable) | ANSI strings; 32B playlist items; 47B tracks; 105×5B mixer |
 | `11.5 – 12.5` | `Fl12` | Validated (Real Files) | Validated (Real Files) | Synthetic Tested | Synthetic Tested | Not tested (install unavailable) | UTF-16LE strings; 32B playlist items; 49B tracks; 105×8B mixer |
 | `12.9 – 20.9` | `Fl20` | Validated (Real Files) | Validated (Real Files) | **Validated (Real `20.9.2`)** | **FL64 CLI Verified** (`Fl20` -> WAV) | **FL64 CLI Verified** (de-VSTed `20.9.2` copy rendered) | UTF-16LE; 32B playlist items; 61–66B tracks; 500 tracks; 127×12B mixer; `0x2000` base |
@@ -63,6 +63,9 @@ Summary: `openflp` outperforms `pyflp-community` in latency (`~10x–996x` read,
 
 ## Known Gaps & Manual Verification
 
-1. **FL Studio `10.0 – 10.8` and interactive GUI round-trip on FL 10–21**: Verified via file parsing and round-trip; live FL Studio 10–21 builds are not installed locally.
-2. **FL Studio `26.2`**: Local FL Studio is `26.1.7.5654`; files generated with explicit `26.2.0` headers trigger FL Studio's newer-version prompt on `26.1.7` (`Project::new()` therefore defaults to `26.1.7`).
-3. **Interactive GUI inspection**: Automated `/R /Ewav` proves project loading, graph setup, and full audio rendering without fatal load errors, while visual DAW inspection (piano roll display, mixer UI knobs, automation curves, re-saving in GUI) requires opening generated copies interactively in FL Studio (`write_demo` or `validate_corpus --export-edits <tmp_dir>`).
+1. **Real FL Studio `10.0.0.9` (`FL.exe`) interactive validation**:
+   - All **37 / 37** factory/stock `.flp` files (`4.0.1`–`10.0.9`, including `NewStuff.flp` saved by `10.0.9` and `Basic with limiter.flp` saved by `10.0.0`) passed parsing, byte-for-byte round-trip, controlled semantic edits, and isolated tempo edits (`1,042` channels, `988` populated mixer FX slots decoded cleanly via `201`+`212`).
+   - Temporary copies of `NewStuff.flp` (original copy, lossless round-trip, BPM `142`, multi-edit BPM/channel/note/mixer/routing/automation), edited `Basic with limiter.flp` (`145` BPM, channel name/vol/pan, added pattern/note/clip, mixer vol/pan/routing), and `Project::new_for_series(VersionSeries::Fl10)` (`125` BPM, stock WAV sample, pattern/notes, Track 1 clip, mixer insert + `Fruity Limiter`, automation clip + link) opened in `FL Studio 10` (`FL.exe` / `FLEngine.dll 10.0.0.9`) — with zero warning dialogs on `10.0.0` edited & created `Fl10` files, and only the expected demo-plugin dialog (`Harmless`, `Gross Beat`) on `NewStuff.flp`.
+   - Re-saving those projects inside `FL Studio 10` (`File -> Save`) and re-parsing them with `openflp` confirmed all edited and created values (tempo, channel, sample path macro, notes, Track 1 placement, mixer insert vol/pan/routing, `Fruity Limiter` slot, and automation clip/link) persisted intact; both `05_created_fl10` (`125` BPM -> `2.640s` stereo WAV) and edited `Basic with limiter` (`145` BPM -> `1.660s` stereo WAV) rendered cleanly to non-silent PCM WAV inside `FL Studio 10`.
+2. **FL Studio `11–21` live installs & interactive GUI visual check**: Parsing and round-trip are validated on real files (`FL 11`, `FL 12`, `FL 20.9.2`, `FL 21`), while live FL Studio `11–21` executables are not installed locally. Pixel-level visual confirmation of DAW UI knobs/piano roll in FL Studio still requires interactive human inspection.
+3. **FL Studio `26.2`**: Real `.flp` files with >10 dynamic mixer slots (`26.2` layout) are not yet locally validated (`26.2` compatibility remains synthetic-tested).

@@ -141,8 +141,10 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
   - Extended `60B+`: `32..36` `u32 unique_id`, `36..40` `f32 fade_in`, `40..44` `f32 fade_in_tension`, `44..48` `f32 fade_out`, `48..52` `f32 fade_out_tension`, `52..56` `f32 gain`, `56..60` `u32 fade_flags`.
   - Extended `80B+`: `64..72` `f64 stretch_ratio` (`1.0` default), `76..80` `i32 crossfade_target` (`-1` unset).
 - **`238` (`PlaylistTrackInfo`)** struct size evolution (confirmed):
-  - FL `10.9` – `11.5`: **47 bytes**
-  - FL `12.3` – `12.5`: **49 bytes**
+  - FL `8.5` – `9.1`: **16 bytes**
+  - FL `9.8` – `10.0.9`: **22 bytes**
+  - FL `11.0` – `11.5`: **47 bytes**
+  - FL `12.0` – `12.5`: **49 bytes**
   - FL `12.9`: **61 bytes**
   - FL `20.0`: **62 bytes**
   - FL `20.1` – `24.1`: **66 bytes**
@@ -153,7 +155,7 @@ Each event begins with a 1-byte `event_id` (`0..=255`):
 - **`235` (`MixerRouting`)**: **105B** fixed (FL 10–12.5) -> **127B** fixed (FL 12.9–24.1) -> **Variable trailing-zero-trimmed dynamic byte row** (FL 24.2+).
 - **`225` (`MixerParams`)**: Array of **12-byte** `(u32 head, u32 (place << 16) | param_id, i32 value)` records (`place` base is `0x2000` in `< 24.2` and `0x7000` in `>= 24.2`; `0x4000_0000` = project main volume; `0x1fc0` = volume, `0x1fc1` = pan, `0x1fc2` = stereo separation (`±64`), `0x1fd0..0x1fe2` = 3-band EQ, `0x1f00`/`0x1f01` = slot enable/mix, `0x1f40..0x1fbe` legacy sends / `0x2000+target` modern sends).
 - **`147` / `154` / `165` / `166` / `95` / `103`**: Output, input, recording source, monitor mode, icon, and declared insert count.
-- **`98` (`MixerSlotIndex`)**: `0..=9` historically; up to `0..=24` dynamic slots in FL 2026.2 (per Image-Line 2026.2 release notes).
+- **`98` (`MixerSlotIndex`)** vs legacy **`201` + `212` (`WindowPositions`)**: Pre-FL 11 (`8.5`–`10.0.9`) omits `eid 98` and emits only populated slots (`0..=7`) as `PluginName (201)` -> `WindowPositions (212, 52B where u32[0..4] = insert_index and u32[4..8] = slot_index)` -> `PluginData (213)`. FL 11–26.1 emits `0..=9` (`eid 98`), and FL 2026.2 expands up to `0..=24` dynamic slots.
 
 ### Automation & Init Controls (`216`, `226`, `227`, `230`, `234`)
 - **`216` (`InitControlValues`)**: Array of **12-byte** `(u32 head, u32 target_id, i32 raw_value)` initial parameter entries.
@@ -172,14 +174,14 @@ FL Studio projects are flat stateful event streams where entities reference one 
 | Note -> Channel | `PatternNotes` (`eid 224`) `bytes[6..8]` | Zero-based `Channel.index` (`eid 64`) | Confirmed |
 | Channel -> Mixer Insert | `ChannelTargetMixerTrack` (`eid 104`, modern) or `eid 22` (`< 24.2`) | Zero-based `MixerInsert.index` (`0` = Master) | Confirmed |
 | Playlist Item -> Pattern vs Channel | `PlaylistItems` (`eid 233`) `u16 raw_item_id` vs `u16 pattern_base` (`0x5000`) | `< pattern_base`: `Channel` clip (`id`); `>= pattern_base`: `Pattern` clip (`id - pattern_base`, 1-based) | Confirmed |
-| Playlist Item -> Track Lane | `PlaylistItems` (`eid 233`) `i32 raw_track_index` | `1`-based track `default_playlist_tracks - raw_track_index` (`199` tracks in FL 10–12, `500` in FL 20+) | Confirmed |
+| Playlist Item -> Track Lane | `PlaylistItems` (`eid 233`) `i32 raw_track_index` | `1`-based track `default_playlist_tracks - raw_track_index` (`99` tracks in FL 9–10.0.9, `199` in FL 11–12.5, `500` in FL 12.9+) | Confirmed |
 | Mixer Insert -> Mixer Insert | `MixerRouting` (`eid 235`) + `MixerParams` (`eid 225`) | Non-zero byte at index `j` indicates signal routing to insert `j`; send gain lives in `eid 225` at `param 0x2000 + target` (`>= 24.2`) or `0x1f40 + target` (`< 24.2`) | Confirmed |
 | Automation Link / Init Control -> Parameter | `eid 227` / `eid 216` / `eid 225` `u32 target` | Packed `(place << 16) \| param_id`: `place == 0x4000` (Project), `place < 0x4000` (Channel `place`), `place >= mixer_place_base` (Mixer insert `(place - base) >> 6`, slot `(place - base) & 0x3F`) | Confirmed for core levels/slots; some internal `param_id`s partially interpreted |
 | Sample Reference | `SampleFileName` (`eid 196`) inside channel block | Relative, host-absolute, or portable FL path macro (`%FLStudioFactoryData%`, `%FLStudioUserData%`, `%FLStudioData%`, `%FLStudioProjectData%`, `%ILSharedData%`) | Confirmed |
 | Plugin Identity & State | `PluginName` (`eid 201`) + `PluginData` (`eid 213`) | `Native` state is opaque proprietary bytes; `Fruity Wrapper` encloses `u32 version` + `(u32 tag, u64 len, payload)` sub-chunks (`52` UID, `54` display name, `55` binary path) | Framing confirmed; plugin DSP state opaque/inferred only |
 
 > [!NOTE]
-> **Confirmed vs. Inferred Behavior**: All container offsets, varint widths, string encoding shifts, `0xAC` 3-byte rule (`25.2.3+`), playlist record sizes (`32/60/80/88B`), and automation header/point structures above are **Confirmed** on real `.flp` files. Behavior for FL `10.0–10.8` and FL `2026.2` (`25` dynamic mixer slots `0..=24`) is **Inferred / Synthetic** from FL Studio release notes and structural continuity until matching real `.flp` projects are observed.
+> **Confirmed vs. Inferred Behavior**: Container offsets, varint widths, string encoding shifts, `0xAC` 3-byte rule (`25.2.3+`), playlist record sizes (`32/60/80/88B`), FL 10 legacy traits (`eid 66` tempo, `99` tracks, `22B` track structs, `201+212` mixer slots), and automation header/point structures above are **Confirmed** on real `.flp` files and live FL Studio `10.0.0.9` / `26.1.7`. Behavior for FL `2026.2` (`25` dynamic mixer slots `0..=24`) remains **Synthetic / Inferred** until matching real `.flp` projects are observed.
 
 ---
 
