@@ -74,7 +74,3 @@ python -m pytest python
 ```
 
 Benchmarks run with `cargo bench`. The [format specification](docs/FORMAT_SPEC.md) documents the binary layout and version-specific fields.
-
-## License
-
-[MIT](LICENSE)
