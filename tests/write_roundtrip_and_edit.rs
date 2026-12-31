@@ -476,3 +476,154 @@ fn deterministic_property_mutations_roundtrip_consistently() {
         let _ = (EventPayload::Byte(0), Arc::<[u8]>::from(vec![]));
     }
 }
+
+#[test]
+fn isolated_tempo_edit_preserves_all_other_raw_events_and_opaque_blobs() {
+    let mut p = Project::new_for_series(VersionSeries::Fl2026).unwrap();
+    p.info.title = "IsolatedTitle".into();
+    p.set_tempo_bpm(125.0).unwrap();
+    let c0 = p.add_sampler_channel("Kick", Some("Kick.wav".into()));
+    let c1 = p.add_sampler_channel("Snare", Some("Snare.wav".into()));
+    p.channels[c0 as usize].set_volume(0.8);
+    p.channels[c1 as usize].mixer_track = Some(2);
+    let pat = p.add_pattern("Main");
+    p.add_note(pat, Note::new(c0, 60, 0, 96)).unwrap();
+    p.add_playlist_pattern_clip(0, pat, 0, 192, 1).unwrap();
+    p.mixer.inserts[1].set_volume(0.9);
+    let auto = p.add_automation_clip(
+        "Env",
+        vec![AutomationPoint {
+            position_delta: 0.0,
+            value: 0.3,
+            tension: 0.0,
+            mode: AutomationCurveMode::SingleCurve,
+            flag: 0,
+        }],
+    );
+    p.link_automation(
+        auto,
+        AutomationTarget::Mixer {
+            insert: 1,
+            slot: 0,
+            param_id: 0x1fc0,
+        },
+        None,
+    )
+    .unwrap();
+
+    // Inject unknown events and an opaque plugin blob before testing isolated tempo edit.
+    let mut base_bytes = p.to_bytes().unwrap();
+    let data_len_offset = 18;
+    let payload = [0xDE, 0xAD, 0xBE, 0xEF];
+    let mut extra = vec![247u8, payload.len() as u8];
+    extra.extend_from_slice(&payload);
+    base_bytes.splice(22..22, extra);
+    let old_len = u32::from_le_bytes(
+        base_bytes[data_len_offset..data_len_offset + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let new_len = old_len + 6;
+    base_bytes[data_len_offset..data_len_offset + 4].copy_from_slice(&new_len.to_le_bytes());
+
+    let parsed = Project::from_bytes(&base_bytes).unwrap();
+    let mut edited = parsed.clone();
+    edited.set_tempo_bpm(142.5).unwrap();
+    let edited_bytes = edited.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&edited_bytes).unwrap();
+
+    assert!((reparsed.tempo() - 142.5).abs() < 1e-3);
+    assert_eq!(reparsed.info.title, "IsolatedTitle");
+    assert_eq!(reparsed.channels.len(), parsed.channels.len());
+    assert_eq!(reparsed.patterns[0].notes, parsed.patterns[0].notes);
+    assert_eq!(reparsed.unknown_events.len(), parsed.unknown_events.len());
+
+    let orig_non_tempo: Vec<_> = parsed
+        .raw_events()
+        .iter()
+        .filter(|e| e.id != 156 && e.id != 66)
+        .map(|e| (e.id, &e.payload))
+        .collect();
+    let edited_non_tempo: Vec<_> = reparsed
+        .raw_events()
+        .iter()
+        .filter(|e| e.id != 156 && e.id != 66)
+        .map(|e| (e.id, &e.payload))
+        .collect();
+    assert_eq!(edited_non_tempo, orig_non_tempo);
+}
+
+#[test]
+fn reordering_channels_and_deleting_middle_pattern_roundtrips_idempotently() {
+    let mut p = Project::new();
+    let c0 = p.add_sampler_channel("First", Some("first.wav".into()));
+    let c1 = p.add_sampler_channel("Second", Some("second.wav".into()));
+    let c2 = p.add_sampler_channel("Third", Some("third.wav".into()));
+    let p0 = p.add_pattern("PatA");
+    let p1 = p.add_pattern("PatDrop");
+    let p2 = p.add_pattern("PatC");
+    p.add_note(p0, Note::new(c0, 60, 0, 96)).unwrap();
+    p.add_note(p1, Note::new(c1, 62, 0, 96)).unwrap();
+    p.add_note(p2, Note::new(c2, 64, 0, 96)).unwrap();
+
+    let orig_bytes = p.to_bytes().unwrap();
+    let mut edited = Project::from_bytes(&orig_bytes).unwrap();
+    edited.channels.swap(0, 2);
+    edited.patterns.remove(1);
+
+    let first_write = edited.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&first_write).unwrap();
+    assert_eq!(reparsed.channels.len(), 3);
+    assert_eq!(reparsed.channels[0].name, "Third");
+    assert_eq!(reparsed.channels[1].name, "Second");
+    assert_eq!(reparsed.channels[2].name, "First");
+    assert_eq!(reparsed.patterns.len(), 2);
+    assert_eq!(reparsed.patterns[0].name, "PatA");
+    assert_eq!(reparsed.patterns[1].name, "PatC");
+    assert_eq!(reparsed.patterns[1].notes[0].key, 64);
+
+    // Second save must be byte-identical (idempotent)
+    let second_write = reparsed.to_bytes().unwrap();
+    assert_eq!(second_write, first_write);
+}
+
+#[test]
+fn repeated_overwrite_with_allow_overwrite_leaves_no_temp_files() {
+    let dir = std::env::temp_dir().join(format!("openflp_atomic_dir_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("project.flp");
+
+    let mut p = Project::new();
+    p.info.title = "Pass1".into();
+    p.write_file(&target).unwrap();
+
+    p.info.title = "Pass2".into();
+    p.write_file_with_options(
+        &target,
+        &WriteOptions {
+            allow_overwrite: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+
+    p.info.title = "Pass3".into();
+    p.write_file_with_options(
+        &target,
+        &WriteOptions {
+            allow_overwrite: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+
+    let loaded = Project::open(&target).unwrap();
+    assert_eq!(loaded.info.title, "Pass3");
+    let entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["project.flp".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

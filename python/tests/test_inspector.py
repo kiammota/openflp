@@ -133,6 +133,7 @@ def test_python_parses_rust_created_flp_with_differential_parity(tmp_path: Path)
     proc = subprocess.run(
         ["cargo", "run", "--quiet", "--example", "write_demo", "--", str(out_flp)],
         cwd=repo_root,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=True,

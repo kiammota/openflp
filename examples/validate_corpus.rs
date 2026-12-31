@@ -337,20 +337,95 @@ fn verify_controlled_edits(
     Ok(())
 }
 
+fn verify_isolated_tempo_edit(path: &Path, orig: &Project) -> std::result::Result<(), String> {
+    let mut edited = orig.clone();
+    let new_bpm = if (edited.tempo() - 123.5).abs() > 0.5 {
+        123.5
+    } else {
+        147.25
+    };
+    edited
+        .set_tempo_bpm(new_bpm)
+        .map_err(|e| format!("set_tempo_bpm for {}: {e}", path.display()))?;
+    let bytes = edited
+        .to_bytes()
+        .map_err(|e| format!("to_bytes (isolated) for {}: {e}", path.display()))?;
+    let reparsed = Project::from_bytes(&bytes)
+        .map_err(|e| format!("reparse (isolated) for {}: {e}", path.display()))?;
+    if (reparsed.tempo() - new_bpm).abs() > 1e-2 {
+        return Err(format!(
+            "Isolated BPM mismatch for {}: expected {new_bpm}, got {}",
+            path.display(),
+            reparsed.tempo()
+        ));
+    }
+
+    let orig_non_tempo: Vec<_> = orig
+        .raw_events()
+        .iter()
+        .filter(|e| e.id != 156 && e.id != 66)
+        .map(|e| (e.id, &e.payload))
+        .collect();
+    let new_non_tempo: Vec<_> = reparsed
+        .raw_events()
+        .iter()
+        .filter(|e| e.id != 156 && e.id != 66)
+        .map(|e| (e.id, &e.payload))
+        .collect();
+    if new_non_tempo != orig_non_tempo {
+        return Err(format!(
+            "Isolated tempo edit altered non-tempo events in {} (orig_count={} new_count={})",
+            path.display(),
+            orig_non_tempo.len(),
+            new_non_tempo.len()
+        ));
+    }
+    Ok(())
+}
+
+fn feature_signature(p: &Project) -> (String, bool, bool, bool, bool, bool) {
+    let ver = p.raw_version_string.clone().unwrap_or_default();
+    let has_markers = !p.markers.is_empty();
+    let has_links = !p.automation_links.is_empty();
+    let has_sends = p.mixer.inserts.iter().any(|i| !i.sends.is_empty());
+    let has_over_10 = p
+        .mixer
+        .inserts
+        .iter()
+        .any(|i| i.slots.iter().any(|s| s.index >= 10 && s.is_populated()));
+    let has_wrapper = p
+        .channels
+        .iter()
+        .any(|c| c.plugin.kind == PluginKind::FruityWrapper);
+    (
+        ver,
+        has_markers,
+        has_links,
+        has_sends,
+        has_over_10,
+        has_wrapper,
+    )
+}
+
 fn main() {
     let raw_args: Vec<String> = env::args().skip(1).collect();
     let roundtrip = raw_args.iter().any(|a| a == "--roundtrip");
     let audit = raw_args.iter().any(|a| a == "--audit");
     let test_edits = raw_args.iter().any(|a| a == "--test-edits");
+    let verify_isolated = raw_args.iter().any(|a| a == "--verify-isolated");
+    let mut verify_backups: usize = 0;
     let mut edit_out_dir: Option<PathBuf> = None;
     let mut roots = Vec::new();
     let mut i = 0;
     while i < raw_args.len() {
         let a = &raw_args[i];
-        if a == "--roundtrip" || a == "--audit" || a == "--test-edits" {
+        if a == "--roundtrip" || a == "--audit" || a == "--test-edits" || a == "--verify-isolated" {
             i += 1;
         } else if a == "--export-edits" && i + 1 < raw_args.len() {
             edit_out_dir = Some(PathBuf::from(&raw_args[i + 1]));
+            i += 2;
+        } else if a == "--verify-backups" && i + 1 < raw_args.len() {
+            verify_backups = raw_args[i + 1].parse().unwrap_or(0);
             i += 2;
         } else {
             roots.push(a.clone());
@@ -358,7 +433,7 @@ fn main() {
         }
     }
     if roots.is_empty() {
-        eprintln!("Usage: cargo run --release --example validate_corpus -- [--roundtrip] [--audit] [--test-edits] [--export-edits <tmp_dir>] <dir1> [dir2 ...]");
+        eprintln!("Usage: cargo run --release --example validate_corpus -- [--roundtrip] [--audit] [--test-edits] [--verify-isolated] [--verify-backups <N>] [--export-edits <tmp_dir>] <dir1> [dir2 ...]");
         process::exit(2);
     }
     if let Some(ref dir) = edit_out_dir {
@@ -384,6 +459,11 @@ fn main() {
     let mut partial_remainders = 0usize;
     let mut census = CorpusCensus::default();
     let mut exported_count = 0usize;
+    let mut backup_checked = 0usize;
+    let mut backup_failed = Vec::new();
+    let mut seen_backup_sigs = std::collections::BTreeSet::new();
+    let mut isolated_checked = 0usize;
+    let mut isolated_failed = Vec::new();
 
     for path in &files {
         let orig_bytes = match fs::read(path) {
@@ -459,6 +539,29 @@ fn main() {
                         save_prefix.as_deref(),
                     ) {
                         edit_failed.push((path.display().to_string(), err));
+                    }
+                    if verify_isolated {
+                        isolated_checked += 1;
+                        if let Err(err) = verify_isolated_tempo_edit(path, &proj) {
+                            isolated_failed.push((path.display().to_string(), err));
+                        }
+                    }
+                } else if verify_backups > 0 && is_backup_path(path) {
+                    let sig = feature_signature(&proj);
+                    let is_new_sig = seen_backup_sigs.insert(sig);
+                    if is_new_sig
+                        || (backup_checked < verify_backups && (backup_checked + ok) % 23 == 0)
+                    {
+                        backup_checked += 1;
+                        if let Err(err) = verify_controlled_edits(path, &proj, None, None) {
+                            backup_failed.push((path.display().to_string(), err));
+                        }
+                        if verify_isolated {
+                            isolated_checked += 1;
+                            if let Err(err) = verify_isolated_tempo_edit(path, &proj) {
+                                isolated_failed.push((path.display().to_string(), err));
+                            }
+                        }
                     }
                 }
             }
@@ -551,10 +654,38 @@ fn main() {
             println!("  EDIT FAIL: {p} -> {e}");
         }
     }
+    if verify_backups > 0 {
+        println!(
+            "Diverse backup edits verified: {}/{} (distinct feature profiles: {}) | Failed: {}",
+            backup_checked - backup_failed.len(),
+            backup_checked,
+            seen_backup_sigs.len(),
+            backup_failed.len()
+        );
+        for (p, e) in backup_failed.iter().take(20) {
+            println!("  BACKUP EDIT FAIL: {p} -> {e}");
+        }
+    }
+    if verify_isolated {
+        println!(
+            "Isolated single-field tempo edits (non-tempo raw events identical): {}/{} | Failed: {}",
+            isolated_checked - isolated_failed.len(),
+            isolated_checked,
+            isolated_failed.len()
+        );
+        for (p, e) in isolated_failed.iter().take(20) {
+            println!("  ISOLATED FAIL: {p} -> {e}");
+        }
+    }
     for (p, e) in failed.iter().take(20) {
         println!("  FAIL: {p} -> {e}");
     }
-    if !failed.is_empty() || !rt_failed.is_empty() || !edit_failed.is_empty() {
+    if !failed.is_empty()
+        || !rt_failed.is_empty()
+        || !edit_failed.is_empty()
+        || !backup_failed.is_empty()
+        || !isolated_failed.is_empty()
+    {
         process::exit(1);
     }
 }
