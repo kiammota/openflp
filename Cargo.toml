@@ -1,0 +1,26 @@
+[package]
+name = "openflp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "Independent Rust library for reading and structurally interpreting FL Studio (.flp) project files"
+repository = "https://github.com/kiammota/openflp"
+readme = "README.md"
+keywords = ["fl-studio", "flp", "audio", "daw", "parser"]
+categories = ["multimedia::audio", "parser-implementations"]
+exclude = [
+    "python/",
+    ".github/",
+    "tests/private/",
+]
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive", "rc"], optional = true }
+
+[dev-dependencies]
+serde_json = "1.0"

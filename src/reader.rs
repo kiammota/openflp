@@ -1,0 +1,331 @@
+//! Bounds-checked, zero-panic binary reader and string decoding helpers.
+
+use crate::error::{OpenFlpError, Result};
+
+/// Maximum number of continuation bytes allowed in an FLP varint (fits `u32`/`usize`).
+const MAX_VARINT_BYTES: usize = 5;
+
+/// Cursor over an immutable byte slice with explicit offset tracking.
+#[derive(Debug, Clone, Copy)]
+pub struct BinaryReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    base_offset: usize,
+}
+
+impl<'a> BinaryReader<'a> {
+    /// Creates a new reader over `data` starting at stream offset `0`.
+    #[inline]
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            base_offset: 0,
+        }
+    }
+
+    /// Creates a new reader over `data` whose `0` index corresponds to `base_offset` in the outer file.
+    #[inline]
+    pub const fn with_base_offset(data: &'a [u8], base_offset: usize) -> Self {
+        Self {
+            data,
+            pos: 0,
+            base_offset,
+        }
+    }
+
+    /// Returns the absolute byte offset in the outer stream.
+    #[inline]
+    pub const fn offset(&self) -> usize {
+        self.base_offset + self.pos
+    }
+
+    /// Returns the local position within this slice.
+    #[inline]
+    pub const fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// Returns the total length of this slice.
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Returns `true` if the slice is empty.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Returns the number of unread bytes remaining.
+    #[inline]
+    pub const fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    /// Returns `true` when all bytes in the slice have been consumed.
+    #[inline]
+    pub const fn is_eof(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    /// Returns the unread tail of the slice without advancing.
+    #[inline]
+    pub fn rest(&self) -> &'a [u8] {
+        &self.data[self.pos..]
+    }
+
+    /// Reads an exact-length byte slice and advances the cursor.
+    #[inline]
+    pub fn read_bytes(&mut self, len: usize, context: &'static str) -> Result<&'a [u8]> {
+        let available = self.remaining();
+        if available < len {
+            return Err(OpenFlpError::UnexpectedEof {
+                context,
+                offset: self.offset(),
+                needed: len,
+                available,
+            });
+        }
+        let start = self.pos;
+        self.pos += len;
+        Ok(&self.data[start..self.pos])
+    }
+
+    /// Reads a fixed-size byte array `[u8; N]`.
+    #[inline]
+    pub fn read_array<const N: usize>(&mut self, context: &'static str) -> Result<[u8; N]> {
+        let slice = self.read_bytes(N, context)?;
+        let mut arr = [0u8; N];
+        arr.copy_from_slice(slice);
+        Ok(arr)
+    }
+
+    /// Reads an unsigned 8-bit integer.
+    #[inline]
+    pub fn read_u8(&mut self, context: &'static str) -> Result<u8> {
+        let [b] = self.read_array::<1>(context)?;
+        Ok(b)
+    }
+
+    /// Reads a little-endian unsigned 16-bit integer.
+    #[inline]
+    pub fn read_u16_le(&mut self, context: &'static str) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.read_array::<2>(context)?))
+    }
+
+    /// Reads a little-endian signed 16-bit integer.
+    #[inline]
+    pub fn read_i16_le(&mut self, context: &'static str) -> Result<i16> {
+        Ok(i16::from_le_bytes(self.read_array::<2>(context)?))
+    }
+
+    /// Reads a little-endian unsigned 32-bit integer.
+    #[inline]
+    pub fn read_u32_le(&mut self, context: &'static str) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.read_array::<4>(context)?))
+    }
+
+    /// Reads a little-endian signed 32-bit integer.
+    #[inline]
+    pub fn read_i32_le(&mut self, context: &'static str) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.read_array::<4>(context)?))
+    }
+
+    /// Reads a little-endian 32-bit IEEE-754 float.
+    #[inline]
+    pub fn read_f32_le(&mut self, context: &'static str) -> Result<f32> {
+        Ok(f32::from_le_bytes(self.read_array::<4>(context)?))
+    }
+
+    /// Reads a little-endian 64-bit IEEE-754 float.
+    #[inline]
+    pub fn read_f64_le(&mut self, context: &'static str) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.read_array::<8>(context)?))
+    }
+
+    /// Reads an unsigned LEB128 varint used for FLP variable-length event sizes.
+    ///
+    /// Rejects encodings exceeding 5 bytes or overflowing `u32` so malformed files
+    /// cannot cause shift overflow or unbounded length calculations.
+    #[inline]
+    pub fn read_varint(&mut self) -> Result<usize> {
+        let start_offset = self.offset();
+        let mut value: u64 = 0;
+        let mut shift = 0u32;
+
+        for i in 0..MAX_VARINT_BYTES {
+            let byte = self.read_u8("varint length")?;
+            let low = u64::from(byte & 0x7F);
+            if i == MAX_VARINT_BYTES - 1 && (byte & 0xF0) != 0 {
+                return Err(OpenFlpError::InvalidVarint {
+                    offset: start_offset,
+                });
+            }
+            value |= low << shift;
+            if (byte & 0x80) == 0 {
+                return usize::try_from(value).map_err(|_| OpenFlpError::InvalidVarint {
+                    offset: start_offset,
+                });
+            }
+            shift += 7;
+        }
+
+        Err(OpenFlpError::InvalidVarint {
+            offset: start_offset,
+        })
+    }
+}
+
+/// String encoding used by FLP text events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum StringEncoding {
+    /// Legacy single-byte ASCII / Windows-1252 (FL Studio <= 11.1.x).
+    Ansi,
+    /// Little-endian UTF-16 (FL Studio >= 11.5 / 12.0).
+    Utf16Le,
+}
+
+/// Decodes a null-terminated FLP string using the expected `encoding`, returning `(text, had_lossy)`.
+pub fn decode_flp_string(bytes: &[u8], encoding: StringEncoding) -> (String, bool) {
+    match encoding {
+        StringEncoding::Ansi => decode_ansi_string(bytes),
+        StringEncoding::Utf16Le => decode_utf16_or_fallback(bytes),
+    }
+}
+
+/// Decodes an ASCII/Windows-1252 null-terminated string.
+pub fn decode_ansi_string(bytes: &[u8]) -> (String, bool) {
+    let trimmed = match bytes.iter().position(|&b| b == 0) {
+        Some(idx) => &bytes[..idx],
+        None => bytes,
+    };
+    if trimmed.is_ascii() {
+        return (String::from_utf8_lossy(trimmed).into_owned(), false);
+    }
+    // Windows-1252 / Latin-1 fallback preserving characters cleanly without panicking.
+    let mut out = String::with_capacity(trimmed.len());
+    let mut lossy = false;
+    for &b in trimmed {
+        if b < 0x80 {
+            out.push(b as char);
+        } else {
+            out.push(cp1252_to_char(b, &mut lossy));
+        }
+    }
+    (out, lossy)
+}
+
+/// Decodes a UTF-16LE null-terminated string, falling back cleanly on odd lengths or lone surrogates.
+pub fn decode_utf16_or_fallback(bytes: &[u8]) -> (String, bool) {
+    if bytes.is_empty() {
+        return (String::new(), false);
+    }
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    let even_len = bytes.len() & !1;
+    let mut lossy = even_len != bytes.len();
+
+    for chunk in bytes[..even_len].chunks_exact(2) {
+        let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if code == 0 {
+            break;
+        }
+        units.push(code);
+    }
+
+    let mut out = String::with_capacity(units.len());
+    for res in char::decode_utf16(units) {
+        match res {
+            Ok(ch) => out.push(ch),
+            Err(_) => {
+                lossy = true;
+                out.push('\u{FFFD}');
+            }
+        }
+    }
+    (out, lossy)
+}
+
+const fn cp1252_to_char(byte: u8, lossy: &mut bool) -> char {
+    match byte {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
+        0x81 | 0x8D | 0x8F | 0x90 | 0x9D => {
+            *lossy = true;
+            '\u{FFFD}'
+        }
+        _ => byte as char,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn varint_decodes_single_and_multi_byte() {
+        let mut r = BinaryReader::new(&[0x00, 0x7f, 0x80, 0x01, 0xac, 0x02]);
+        assert_eq!(r.read_varint().unwrap(), 0);
+        assert_eq!(r.read_varint().unwrap(), 127);
+        assert_eq!(r.read_varint().unwrap(), 128);
+        assert_eq!(r.read_varint().unwrap(), 300);
+    }
+
+    #[test]
+    fn varint_rejects_overflow_or_eof() {
+        let mut r = BinaryReader::new(&[0x80, 0x80, 0x80, 0x80, 0x80]);
+        assert!(matches!(
+            r.read_varint(),
+            Err(OpenFlpError::InvalidVarint { offset: 0 })
+        ));
+
+        let mut eof = BinaryReader::new(&[0x80]);
+        assert!(matches!(
+            eof.read_varint(),
+            Err(OpenFlpError::UnexpectedEof { offset: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn string_decoding_handles_ansi_and_utf16() {
+        let (s1, lossy1) = decode_flp_string(b"Kick\x00extra", StringEncoding::Ansi);
+        assert_eq!(s1, "Kick");
+        assert!(!lossy1);
+
+        let utf16: Vec<u8> = "Sérum"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (s2, lossy2) = decode_flp_string(&utf16, StringEncoding::Utf16Le);
+        assert_eq!(s2, "Sérum");
+        assert!(!lossy2);
+    }
+}
