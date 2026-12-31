@@ -427,6 +427,11 @@ impl Project {
         Ok(())
     }
 
+    /// Sets whether FL Studio opens the project in Song/Playlist playback mode (`eid 9`, `LoopActive`).
+    pub fn set_song_mode(&mut self, song_mode: bool) {
+        self.info.loop_active = song_mode;
+    }
+
     /// Appends a new Sampler channel (with optional sample path) and returns its 0-based channel index.
     pub fn add_sampler_channel(
         &mut self,
@@ -541,6 +546,9 @@ impl Project {
             track_index,
             self.profile.default_playlist_tracks,
         ));
+        if self.raw_events.is_empty() {
+            self.info.loop_active = true;
+        }
         Ok(())
     }
 
@@ -566,16 +574,27 @@ impl Project {
             track_index,
             self.profile.default_playlist_tracks,
         ));
+        if self.raw_events.is_empty() {
+            self.info.loop_active = true;
+        }
         Ok(())
     }
 
     /// Re-interprets `self.raw_events` lazily for baseline comparison during write patching.
     pub(crate) fn interpret_baseline(&self) -> Project {
+        let base_raw_ver = self
+            .raw_events
+            .iter()
+            .find(|e| e.id == 199)
+            .and_then(|e| e.payload.as_bytes())
+            .map(|b| crate::reader::decode_ansi_string(b).0);
+        let base_ver = base_raw_ver.as_deref().and_then(FlVersion::parse);
+        let base_profile = FormatProfile::for_version(base_ver.as_ref());
         let mut interpreter = SemanticInterpreter::new(
             self.header.clone(),
-            self.version.clone(),
-            self.raw_version_string.clone(),
-            self.profile,
+            base_ver,
+            base_raw_ver,
+            base_profile,
             ParseLimits::default(),
             Vec::new(),
         );

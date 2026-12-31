@@ -564,8 +564,34 @@ fn validate_edit_invariants(project: &Project, baseline: &Project) -> Result<()>
                 .to_string(),
         });
     }
+    if project.remote_links != baseline.remote_links {
+        return Err(OpenFlpError::UnsupportedWrite {
+            feature: "Direct mutation of remote_links",
+            reason: "remote controller links (eid 226) are preserved read-only in 0.1.0"
+                .to_string(),
+        });
+    }
+    if project.init_controls != baseline.init_controls {
+        return Err(OpenFlpError::UnsupportedWrite {
+            feature: "Direct mutation of init_controls",
+            reason:
+                "mutate semantic MixerInsert or Channel levels instead of derived init_controls"
+                    .to_string(),
+        });
+    }
+    if project.profile != baseline.profile {
+        return Err(OpenFlpError::UnsupportedWrite {
+            feature: "Cross-version FormatProfile mutation during edit",
+            reason: "use Project::new_for_series for creating a different era layout".to_string(),
+        });
+    }
     for (idx, ch) in project.channels.iter().enumerate() {
-        if let Some(base_ch) = baseline.channels.get(idx) {
+        let base_ch = baseline
+            .channels
+            .iter()
+            .find(|b| b.index == ch.index)
+            .or_else(|| baseline.channels.get(idx));
+        if let Some(base_ch) = base_ch {
             if ch.plugin.wrapper != base_ch.plugin.wrapper
                 && ch.plugin.state == base_ch.plugin.state
             {
@@ -578,9 +604,19 @@ fn validate_edit_invariants(project: &Project, baseline: &Project) -> Result<()>
         }
     }
     for (ins_idx, ins) in project.mixer.inserts.iter().enumerate() {
-        let base_ins = baseline.mixer.inserts.get(ins_idx);
+        let base_ins = baseline
+            .mixer
+            .inserts
+            .iter()
+            .find(|b| b.index == ins.index)
+            .or_else(|| baseline.mixer.inserts.get(ins_idx));
         for (slot_idx, slot) in ins.slots.iter().enumerate() {
-            let base_slot = base_ins.and_then(|b| b.slots.get(slot_idx));
+            let base_slot = base_ins.and_then(|b| {
+                b.slots
+                    .iter()
+                    .find(|s| s.index == slot.index)
+                    .or_else(|| b.slots.get(slot_idx))
+            });
             if let Some(bs) = base_slot {
                 if slot.plugin.wrapper != bs.plugin.wrapper && slot.plugin.state == bs.plugin.state
                 {
@@ -3206,6 +3242,15 @@ fn build_canonical_events(project: &Project) -> Result<Vec<RawEvent>> {
     Ok(evs)
 }
 
+fn encoded_varint_len(mut len: usize) -> usize {
+    let mut bytes = 1usize;
+    while len >= 0x80 {
+        len >>= 7;
+        bytes += 1;
+    }
+    bytes
+}
+
 /// Serializes an `FlHeader`, raw ordered event stream, and optional trailing bytes into `.flp` bytes.
 pub(crate) fn serialize_stream(
     project: &Project,
@@ -3243,14 +3288,14 @@ pub(crate) fn serialize_stream(
         });
     }
 
-    let mut dt_payload = Vec::new();
+    // Compute exact FLdt size up front before allocating so serialization uses a single output buffer.
+    let mut dt_len = 0usize;
     for ev in events {
-        dt_payload.push(ev.id);
-        match &ev.payload {
-            EventPayload::Byte(v) => dt_payload.push(*v),
-            EventPayload::Word(v) => dt_payload.extend_from_slice(&v.to_le_bytes()),
-            EventPayload::ThreeBytes(v) => dt_payload.extend_from_slice(v),
-            EventPayload::DWord(v) => dt_payload.extend_from_slice(&v.to_le_bytes()),
+        let ev_size = match &ev.payload {
+            EventPayload::Byte(_) => 2,
+            EventPayload::Word(_) => 3,
+            EventPayload::ThreeBytes(_) => 4,
+            EventPayload::DWord(_) => 5,
             EventPayload::Bytes(b) => {
                 if b.len() > options.max_event_payload_bytes {
                     return Err(OpenFlpError::WriteLimitExceeded {
@@ -3259,27 +3304,27 @@ pub(crate) fn serialize_stream(
                         max: options.max_event_payload_bytes,
                     });
                 }
-                if let Some(raw_vi) = &ev.raw_varint {
-                    dt_payload.extend_from_slice(raw_vi);
-                } else {
-                    encode_varint_into(b.len(), &mut dt_payload);
-                }
-                dt_payload.extend_from_slice(b);
+                let vi_len = ev
+                    .raw_varint
+                    .as_deref()
+                    .map_or_else(|| encoded_varint_len(b.len()), <[u8]>::len);
+                1usize.saturating_add(vi_len).saturating_add(b.len())
             }
-        }
-        if dt_payload.len() > options.max_data_chunk_bytes {
+        };
+        dt_len = dt_len.saturating_add(ev_size);
+        if dt_len > options.max_data_chunk_bytes {
             return Err(OpenFlpError::WriteLimitExceeded {
                 limit: "max_data_chunk_bytes",
-                actual: dt_payload.len(),
+                actual: dt_len,
                 max: options.max_data_chunk_bytes,
             });
         }
     }
 
-    if dt_payload.len() > u32::MAX as usize {
+    if dt_len > u32::MAX as usize {
         return Err(OpenFlpError::WriteLimitExceeded {
             limit: "FLdt u32 chunk size",
-            actual: dt_payload.len(),
+            actual: dt_len,
             max: u32::MAX as usize,
         });
     }
@@ -3287,7 +3332,7 @@ pub(crate) fn serialize_stream(
     let total_size = 8usize
         .saturating_add(hd_size)
         .saturating_add(8)
-        .saturating_add(dt_payload.len())
+        .saturating_add(dt_len)
         .saturating_add(trailing.len());
     if total_size > options.max_file_bytes {
         return Err(OpenFlpError::WriteLimitExceeded {
@@ -3306,8 +3351,24 @@ pub(crate) fn serialize_stream(
     out.extend_from_slice(&project.header.extra_bytes);
 
     out.extend_from_slice(MAGIC_FLDT);
-    out.extend_from_slice(&(dt_payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(&dt_payload);
+    out.extend_from_slice(&(dt_len as u32).to_le_bytes());
+    for ev in events {
+        out.push(ev.id);
+        match &ev.payload {
+            EventPayload::Byte(v) => out.push(*v),
+            EventPayload::Word(v) => out.extend_from_slice(&v.to_le_bytes()),
+            EventPayload::ThreeBytes(v) => out.extend_from_slice(v),
+            EventPayload::DWord(v) => out.extend_from_slice(&v.to_le_bytes()),
+            EventPayload::Bytes(b) => {
+                if let Some(raw_vi) = &ev.raw_varint {
+                    out.extend_from_slice(raw_vi);
+                } else {
+                    encode_varint_into(b.len(), &mut out);
+                }
+                out.extend_from_slice(b);
+            }
+        }
+    }
     out.extend_from_slice(trailing);
     Ok(out)
 }
