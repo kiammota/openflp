@@ -246,9 +246,20 @@ fn verify_controlled_edits(
     let reparsed = Project::from_bytes(&bytes)
         .map_err(|e| format!("reparse failed for {}: {e}", path.display()))?;
 
-    if (reparsed.tempo() - new_bpm).abs() > 1e-2 {
+    let expected_bpm = if orig
+        .version
+        .as_ref()
+        .is_some_and(openflp::FlVersion::uses_legacy_tempo)
+        || (orig.raw_events().iter().any(|e| e.id == 66)
+            && !orig.raw_events().iter().any(|e| e.id == 156))
+    {
+        new_bpm.round()
+    } else {
+        new_bpm
+    };
+    if (reparsed.tempo() - expected_bpm).abs() > 1e-2 {
         return Err(format!(
-            "BPM mismatch: expected {new_bpm}, got {}",
+            "BPM mismatch: expected {expected_bpm}, got {}",
             reparsed.tempo()
         ));
     }
@@ -352,9 +363,20 @@ fn verify_isolated_tempo_edit(path: &Path, orig: &Project) -> std::result::Resul
         .map_err(|e| format!("to_bytes (isolated) for {}: {e}", path.display()))?;
     let reparsed = Project::from_bytes(&bytes)
         .map_err(|e| format!("reparse (isolated) for {}: {e}", path.display()))?;
-    if (reparsed.tempo() - new_bpm).abs() > 1e-2 {
+    let expected_bpm = if orig
+        .version
+        .as_ref()
+        .is_some_and(openflp::FlVersion::uses_legacy_tempo)
+        || (orig.raw_events().iter().any(|e| e.id == 66)
+            && !orig.raw_events().iter().any(|e| e.id == 156))
+    {
+        new_bpm.round()
+    } else {
+        new_bpm
+    };
+    if (reparsed.tempo() - expected_bpm).abs() > 1e-2 {
         return Err(format!(
-            "Isolated BPM mismatch for {}: expected {new_bpm}, got {}",
+            "Isolated BPM mismatch for {}: expected {expected_bpm}, got {}",
             path.display(),
             reparsed.tempo()
         ));

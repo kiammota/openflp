@@ -150,13 +150,13 @@ fn parses_historical_eras_10_through_2026_1() {
 
     let cases = [
         Case {
-            ver: "10.9.0",
+            ver: "10.0.9",
             u16_str: false,
             ac_3b: false,
             pl_rec: 32,
             expected_layout: PlaylistItemLayout::V32,
             expected_series: VersionSeries::Fl10,
-            total_tracks: 199,
+            total_tracks: 99,
             mixer_params_len: 5,
             routing_bytes: vec![0; 105],
             expected_routing: MixerRoutingLayout::Fixed105,

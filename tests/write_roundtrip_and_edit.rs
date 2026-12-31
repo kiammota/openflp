@@ -751,3 +751,77 @@ fn editing_fl20_0x2000_automation_links_preserves_mixer_target_decoding_and_roun
     );
     assert_eq!(reparsed.automation_links[0].raw_target, 0x2106_1f01);
 }
+
+#[test]
+fn fl10_uses_eid66_99_tracks_22b_tracks_and_eid212_mixer_slots() {
+    use openflp::mixer::MixerSlot;
+    use openflp::playlist::PlaylistTrack;
+    use openflp::plugins::PluginState;
+
+    let mut p = Project::new_for_series(VersionSeries::Fl10).unwrap();
+    assert_eq!(p.profile.default_playlist_tracks, 99);
+    assert_eq!(p.profile.playlist_track_bytes, 22);
+    assert_eq!(p.profile.max_mixer_slots, 8);
+
+    p.set_tempo_bpm(125.0).unwrap();
+    let pat = p.add_pattern("Intro");
+    let ch = p.add_sampler_channel("Kick", None);
+    p.channels[ch as usize].mixer_track = Some(1);
+    p.add_note(pat, Note::new(ch, 60, 0, 96)).unwrap();
+    p.add_playlist_pattern_clip(0, pat, 0, 384, 1).unwrap();
+    let trk1 = PlaylistTrack::new(1);
+    assert_eq!(trk1.to_bytes(22).unwrap().len(), 22);
+    assert_eq!(trk1.to_bytes(16).unwrap().len(), 16);
+    p.arrangements[0].tracks.push(trk1);
+
+    let mut slot7 = MixerSlot::new(7);
+    slot7.plugin = PluginState::from_raw(
+        Some("Fruity Limiter".into()),
+        Some(Arc::from(&[1u8, 2, 3][..])),
+    );
+    p.mixer.inserts[0].slots.push(slot7);
+
+    let mut slot2 = MixerSlot::new(2);
+    slot2.plugin = PluginState::from_raw(Some("Fruity Reeverb 2".into()), None);
+    p.mixer.inserts[1].slots.push(slot2);
+
+    let bytes = p.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&bytes).unwrap();
+
+    // FL 10 writes eid 66 (TempoLegacy) and omits eid 156 and eid 98.
+    assert!(reparsed.raw_events().iter().any(|e| e.id == 66));
+    assert!(!reparsed.raw_events().iter().any(|e| e.id == 156));
+    assert!(!reparsed.raw_events().iter().any(|e| e.id == 98));
+    assert!(reparsed
+        .raw_events()
+        .iter()
+        .filter(|e| e.id == 238)
+        .all(|e| e.payload.as_bytes().map(|b| b.len()) == Some(22)));
+
+    assert_eq!(reparsed.tempo(), 125.0);
+    assert_eq!(reparsed.arrangements[0].items[0].track_index, Some(1));
+    assert_eq!(reparsed.arrangements[0].items[0].raw_track_index, 98);
+    assert_eq!(reparsed.mixer.inserts[0].slots.len(), 1);
+    assert_eq!(reparsed.mixer.inserts[0].slots[0].index, 7);
+    assert_eq!(
+        reparsed.mixer.inserts[0].slots[0].plugin.name,
+        "Fruity Limiter"
+    );
+    assert_eq!(reparsed.mixer.inserts[1].slots.len(), 1);
+    assert_eq!(reparsed.mixer.inserts[1].slots[0].index, 2);
+    assert_eq!(
+        reparsed.mixer.inserts[1].slots[0].plugin.name,
+        "Fruity Reeverb 2"
+    );
+
+    // Editing a legacy FL 10 slot preserves absence of eid 98 and keeps valid slot mapping.
+    let mut edited = reparsed.clone();
+    edited.mixer.inserts[1].slots[0].plugin.name = "Maximus".to_string();
+    edited.set_tempo_bpm(142.0).unwrap();
+    let edited_bytes = edited.to_bytes().unwrap();
+    let re2 = Project::from_bytes(&edited_bytes).unwrap();
+    assert!(!re2.raw_events().iter().any(|e| e.id == 98));
+    assert_eq!(re2.tempo(), 142.0);
+    assert_eq!(re2.mixer.inserts[1].slots[0].index, 2);
+    assert_eq!(re2.mixer.inserts[1].slots[0].plugin.name, "Maximus");
+}
