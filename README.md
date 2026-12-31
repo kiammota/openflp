@@ -1,6 +1,6 @@
 <div align="center">
 
-# openFLP
+# 🐛🥕 openFLP
 
 **FL Studio project files, in Rust.**
 
