@@ -698,3 +698,56 @@ fn placing_playlist_clip_on_new_project_enables_song_mode_and_can_be_toggled() {
     let pat_bytes = p.to_bytes().unwrap();
     assert!(!Project::from_bytes(&pat_bytes).unwrap().info.loop_active);
 }
+
+#[test]
+fn editing_fl20_0x2000_automation_links_preserves_mixer_target_decoding_and_roundtrips() {
+    let mut p = Project::new_for_series(VersionSeries::Fl20).unwrap();
+    let ch = p.add_sampler_channel("Bass", None);
+    p.channels[ch as usize].mixer_track = Some(4);
+    let auto = p.add_automation_clip(
+        "Ins4Slot6Mix",
+        vec![AutomationPoint {
+            position_delta: 0.0,
+            value: 0.25,
+            tension: 0.0,
+            mode: AutomationCurveMode::SingleCurve,
+            flag: 0,
+        }],
+    );
+    p.link_automation(
+        auto,
+        AutomationTarget::Mixer {
+            insert: 4,
+            slot: 6,
+            param_id: 0x1f01,
+        },
+        None,
+    )
+    .unwrap();
+
+    let raw = p.to_bytes().unwrap();
+    let mut parsed = Project::from_bytes(&raw).unwrap();
+    assert_eq!(
+        parsed.automation_links[0].target,
+        AutomationTarget::Mixer {
+            insert: 4,
+            slot: 6,
+            param_id: 0x1f01,
+        }
+    );
+    assert_eq!(parsed.automation_links[0].raw_target, 0x2106_1f01);
+
+    // Editing another field must keep the 0x2000 automation target untouched & consistent.
+    parsed.set_tempo_bpm(177.0).unwrap();
+    let edited = parsed.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&edited).unwrap();
+    assert_eq!(
+        reparsed.automation_links[0].target,
+        AutomationTarget::Mixer {
+            insert: 4,
+            slot: 6,
+            param_id: 0x1f01,
+        }
+    );
+    assert_eq!(reparsed.automation_links[0].raw_target, 0x2106_1f01);
+}

@@ -428,3 +428,80 @@ fn verifies_concrete_musical_values_end_to_end() {
     assert_eq!(proj.automation_links[0].formula.as_deref(), Some("1-Input"));
     assert!(proj.automation_links[0].smoothing);
 }
+
+#[test]
+fn decodes_legacy_0x2000_automation_remote_and_init_targets_plus_ilshared_macro() {
+    use openflp::SampleReference;
+
+    let mut w = FlpWriter::new(96, 2);
+    w.ansi(199, "20.9.2.2963");
+    w.u32(156, 177_000);
+
+    // InitControls (eid 216) using FL < 24.2 `0x2000` place base: Insert 4, Slot 6 (`0x2106`), param `0x1f01`
+    let mut init_rec = Vec::new();
+    init_rec.extend_from_slice(&0u32.to_le_bytes());
+    init_rec.extend_from_slice(&0x2106_1f01u32.to_le_bytes());
+    init_rec.extend_from_slice(&12800i32.to_le_bytes());
+    w.var(216, &init_rec);
+
+    // RemoteControllerLink (eid 226) targeting Insert 1 (`0x2040`), param `0x1fc0`
+    let mut remote = vec![0u8; 20];
+    remote[0..4].copy_from_slice(&1u32.to_le_bytes());
+    remote[8..12].copy_from_slice(&0x2040_1fc0u32.to_le_bytes());
+    w.var(226, &remote);
+
+    // AutomationLink (eid 227) binding channel 1 to Insert 0 Slot 1 (`0x2001`), param `0x1f01`
+    let mut link = vec![0u8; 20];
+    link[2..4].copy_from_slice(&1u16.to_le_bytes());
+    link[8..12].copy_from_slice(&0x2001_1f01u32.to_le_bytes());
+    w.var(227, &link);
+
+    // Ch 0 Sampler using %ILSharedData% macro
+    w.u16(64, 0);
+    w.u8(21, 0);
+    w.utf16(196, r"%ILSharedData%Drum Kits\Kick.wav");
+    w.utf16(203, "Kick");
+
+    // Ch 1 Automation Clip
+    w.u16(64, 1);
+    w.u8(21, 5);
+    w.utf16(203, "PEQ2 Mix");
+    let mut auto_bytes = vec![0u8; 21 + 24 + 112];
+    auto_bytes[17..21].copy_from_slice(&1u32.to_le_bytes());
+    w.var(234, &auto_bytes);
+
+    let bytes = w.finish();
+    let proj = Project::from_bytes(&bytes).unwrap();
+
+    assert_eq!(
+        proj.init_controls[0].target,
+        AutomationTarget::Mixer {
+            insert: 4,
+            slot: 6,
+            param_id: 0x1f01,
+        }
+    );
+    assert_eq!(
+        proj.remote_links[0].target,
+        Some(AutomationTarget::Mixer {
+            insert: 1,
+            slot: 0,
+            param_id: 0x1fc0,
+        })
+    );
+    let expected_link_target = AutomationTarget::Mixer {
+        insert: 0,
+        slot: 1,
+        param_id: 0x1f01,
+    };
+    assert_eq!(proj.automation_links[0].target, expected_link_target);
+    assert_eq!(proj.automations[0].targets, vec![expected_link_target]);
+
+    let samp = proj.channels[0].sample.as_ref().unwrap();
+    assert_eq!(samp.macro_token(), Some("%ILSharedData%"));
+    assert!(!samp.is_absolute_host_path());
+    assert_eq!(
+        SampleReference::new(0, r"C:\Samples\Kick.wav".into()).macro_token(),
+        None
+    );
+}
