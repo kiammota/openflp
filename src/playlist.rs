@@ -363,6 +363,10 @@ impl PlaylistTrack {
     }
 }
 
+fn default_playlist_reserved() -> [u8; 4] {
+    0x0000_FFFFu32.to_le_bytes()
+}
+
 /// A single placed clip on the Playlist timeline (`eid 233`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -385,6 +389,9 @@ pub struct PlaylistItem {
     pub group: u16,
     /// Raw item flags (`bytes[18..20]`, e.g., muted bit `0x2000`, locked bit `0x0001`).
     pub flags: u16,
+    /// Uninterpreted bytes at `20..24`, retained when a clip is edited.
+    #[cfg_attr(feature = "serde", serde(default = "default_playlist_reserved"))]
+    pub reserved: [u8; 4],
     /// Clip start trim/offset (`f32` at `bytes[24..28]`, `-1.0` when unset).
     pub start_offset: f32,
     /// Clip end trim/offset (`f32` at `bytes[28..32]`, `-1.0` when unset).
@@ -449,6 +456,7 @@ impl PlaylistItem {
             track_index: Some(track_index),
             group: 0,
             flags: 0x0040,
+            reserved: default_playlist_reserved(),
             start_offset: -1.0,
             end_offset: -1.0,
             unique_id: Some(0),
@@ -483,6 +491,7 @@ impl PlaylistItem {
             track_index: Some(track_index),
             group: 0,
             flags: 0x0040,
+            reserved: default_playlist_reserved(),
             start_offset: -1.0,
             end_offset: -1.0,
             unique_id: Some(0),
@@ -563,7 +572,7 @@ impl PlaylistItem {
         rec[12..16].copy_from_slice(&raw_track_index.to_le_bytes());
         rec[16..18].copy_from_slice(&self.group.to_le_bytes());
         rec[18..20].copy_from_slice(&self.flags.to_le_bytes());
-        rec[20..24].copy_from_slice(&0x0000_FFFFu32.to_le_bytes());
+        rec[20..24].copy_from_slice(&self.reserved);
         rec[24..28].copy_from_slice(&self.start_offset.to_le_bytes());
         rec[28..32].copy_from_slice(&self.end_offset.to_le_bytes());
 
@@ -772,6 +781,7 @@ fn parse_items_stride<const STRIDE: usize, const HAS_V60: bool, const HAS_V80: b
             track_index,
             group,
             flags,
+            reserved: slice[20..24].try_into().unwrap(),
             start_offset,
             end_offset,
             unique_id,
@@ -942,6 +952,20 @@ impl Arrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_reserved_clip_bytes_when_editing() {
+        let mut bytes = [0u8; 32];
+        bytes[4..6].copy_from_slice(&DEFAULT_PATTERN_BASE.to_le_bytes());
+        bytes[20..24].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        let (mut items, _, _) = parse_playlist_items(&bytes, PlaylistItemLayout::V32, 500, 1);
+        items[0].position = 192;
+        let mut encoded = Vec::new();
+        items[0]
+            .encode_into(PlaylistItemLayout::V32, 500, &mut encoded)
+            .unwrap();
+        assert_eq!(&encoded[20..24], &[0x12, 0x34, 0x56, 0x78]);
+    }
 
     #[test]
     fn parses_88_byte_playlist_items_with_fades_and_gain() {
