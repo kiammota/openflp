@@ -409,9 +409,9 @@ pub(crate) const DEFAULT_CHANNEL_PARAMS_168: [u8; 168] = [
 pub struct ChannelParams {
     /// Remove DC offset (`byte 9 != 0`).
     pub remove_dc: Option<bool>,
-    /// Ping-pong echo (`byte 10 & 0x01 != 0`).
+    /// Ping-pong echo (`byte 10 & 0x02 != 0`).
     pub echo_ping_pong: Option<bool>,
-    /// Fat mode echo (`byte 10 & 0x02 != 0`).
+    /// Fat mode echo (`byte 10 & 0x04 != 0`).
     pub echo_fat: Option<bool>,
     /// Follow project main pitch (`byte 11 != 0`).
     pub follow_main_pitch: Option<bool>,
@@ -486,8 +486,8 @@ impl ChannelParams {
             };
             return Self {
                 remove_dc: Some(b[9] != 0),
-                echo_ping_pong: Some((b[10] & 0x01) != 0),
-                echo_fat: Some((b[10] & 0x02) != 0),
+                echo_ping_pong: Some((b[10] & 0x02) != 0),
+                echo_fat: Some((b[10] & 0x04) != 0),
                 follow_main_pitch: Some(b[11] != 0),
                 arp_direction: Some(i(40)),
                 arp_range: Some(i(44)),
@@ -544,8 +544,8 @@ impl ChannelParams {
         };
         Self {
             remove_dc: b.get(9).map(|&v| v != 0),
-            echo_ping_pong: b.get(10).map(|&v| (v & 0x01) != 0),
-            echo_fat: b.get(10).map(|&v| (v & 0x02) != 0),
+            echo_ping_pong: b.get(10).map(|&v| (v & 0x02) != 0),
+            echo_fat: b.get(10).map(|&v| (v & 0x04) != 0),
             follow_main_pitch: b.get(11).map(|&v| v != 0),
             arp_direction: i(40),
             arp_range: i(44),
@@ -586,16 +586,16 @@ impl ChannelParams {
         if out.len() > 10 {
             if let Some(v) = self.echo_ping_pong {
                 if v {
-                    out[10] |= 0x01;
+                    out[10] |= 0x02;
                 } else {
-                    out[10] &= !0x01;
+                    out[10] &= !0x02;
                 }
             }
             if let Some(v) = self.echo_fat {
                 if v {
-                    out[10] |= 0x02;
+                    out[10] |= 0x04;
                 } else {
-                    out[10] &= !0x02;
+                    out[10] &= !0x04;
                 }
             }
         }
@@ -889,6 +889,27 @@ impl Channel {
             self.plugin.display_name()
         } else {
             ""
+        }
+    }
+}
+
+#[cfg(test)]
+mod params_tests {
+    use super::ChannelParams;
+
+    #[test]
+    fn echo_flags_preserve_other_bits_in_short_and_long_records() {
+        for length in [112, 168] {
+            for flags in [0x01, 0x03, 0x05, 0x07] {
+                let mut bytes = vec![0; length];
+                bytes[10] = flags;
+                let mut params = ChannelParams::from_bytes(&bytes);
+                assert_eq!(params.echo_ping_pong, Some(flags & 0x02 != 0));
+                assert_eq!(params.echo_fat, Some(flags & 0x04 != 0));
+                params.echo_ping_pong = Some(false);
+                params.echo_fat = Some(true);
+                assert_eq!(params.to_bytes(Some(&bytes))[10], (flags & !0x02) | 0x04);
+            }
         }
     }
 }
