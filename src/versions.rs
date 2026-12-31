@@ -389,10 +389,10 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
             lossless_roundtrip: SupportLevel::ValidatedRealFiles,
-            editing: SupportLevel::SyntheticTested,
+            editing: SupportLevel::ValidatedRealFiles,
             creation: SupportLevel::SyntheticTested,
-            fl_studio_acceptance: SupportLevel::Unknown,
-            notes: "UTF-16LE; 32B playlist items; 61-66B tracks; 500 tracks; 127x12B mixer",
+            fl_studio_acceptance: SupportLevel::ValidatedRealFiles,
+            notes: "UTF-16LE; 32B items; 61-66B tracks; 127x12B mixer; 0x2000 base; edited 20.9.2 & created Fl20 rendered in FL64",
         },
         CompatibilityEntry {
             version_range: "21.0 - 21.2 (incl. 20.99 beta)",

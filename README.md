@@ -113,7 +113,9 @@ Selected created and edited projects also rendered in FL Studio 26.1.7. Visual v
 | FL Studio | Read / lossless | Edit / create |
 | --- | --- | --- |
 | 10 | Real file: 10.9.0 | Synthetic coverage |
-| 11–21 | Real files from these eras | Synthetic coverage |
+| 11–12 | Real files from these eras | Synthetic coverage |
+| 20 | Real files (through 20.9.2) | Controlled edits & `Fl20` creation tested |
+| 21 | Real files from this era | Synthetic coverage |
 | 2024 | Real files | Template editing tested |
 | 2025 | Real files | Controlled edits tested |
 | 2026 / 2026.1 | Real files through 26.1.7 | Controlled edits and creation tested |

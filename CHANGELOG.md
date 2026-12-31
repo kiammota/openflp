@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased (Release Candidate)
+## [0.1.1] - 2026-12-31
+
+### Fixed
+
+- **Legacy `0x2000` automation & link target decoding (`automation`, `project`)**:
+  - `Project::parse_with_options` now passes `profile.mixer_place_base` (`0x2000` in FL `10–24.1`, `0x7000` in `24.2+`) into `AutomationLink::from_arc_with_base`, `RemoteControllerLink::from_arc_with_base`, and `parse_init_controls_with_base`, fixing a bug where FL `< 24.2` mixer/slot automation targets (e.g., `0x2001_1f01`, `0x2106_1f01`) misdecoded as high-index `AutomationTarget::Channel` targets instead of `AutomationTarget::Mixer`.
+- **`%ILSharedData%` and macro-prefixed sample paths (`samples`)**:
+  - Added `SampleReference::macro_token()` and updated `SampleReference::is_absolute_host_path()` to recognize any leading `%...%` FL Studio path macro (including `%ILSharedData%` observed in real FL `20.9.2` projects) without breaking `0.1.x` `PathMacro` exhaustiveness.
+
+### Validation
+
+- Expanded real-file validation with an FL Studio `20.9.2.2963` (`Fl20`) project (`3,480` events, `127` mixer inserts, `31` populated effect slots, `2` automations, `0x2000` slot links, `305` `32B` playlist clips) confirming lossless round-trip, multi-domain edits (`eid 22` mixer track, `0x2000` slot mix/bypass, notes, playlist, automation), and localized + newly created `Fl20` rendering via `FL64.exe 26.1.7`.
+
+## [0.1.0] - 2026-12-31
 
 ### Added
 

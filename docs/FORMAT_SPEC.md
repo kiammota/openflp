@@ -175,7 +175,7 @@ FL Studio projects are flat stateful event streams where entities reference one 
 | Playlist Item -> Track Lane | `PlaylistItems` (`eid 233`) `i32 raw_track_index` | `1`-based track `default_playlist_tracks - raw_track_index` (`199` tracks in FL 10–12, `500` in FL 20+) | Confirmed |
 | Mixer Insert -> Mixer Insert | `MixerRouting` (`eid 235`) + `MixerParams` (`eid 225`) | Non-zero byte at index `j` indicates signal routing to insert `j`; send gain lives in `eid 225` at `param 0x2000 + target` (`>= 24.2`) or `0x1f40 + target` (`< 24.2`) | Confirmed |
 | Automation Link / Init Control -> Parameter | `eid 227` / `eid 216` / `eid 225` `u32 target` | Packed `(place << 16) \| param_id`: `place == 0x4000` (Project), `place < 0x4000` (Channel `place`), `place >= mixer_place_base` (Mixer insert `(place - base) >> 6`, slot `(place - base) & 0x3F`) | Confirmed for core levels/slots; some internal `param_id`s partially interpreted |
-| Sample Reference | `SampleFileName` (`eid 196`) inside channel block | Relative, host-absolute, or portable FL path macro (`%FLStudioFactoryData%`, `%FLStudioUserData%`, `%FLStudioData%`, `%FLStudioProjectData%`) | Confirmed |
+| Sample Reference | `SampleFileName` (`eid 196`) inside channel block | Relative, host-absolute, or portable FL path macro (`%FLStudioFactoryData%`, `%FLStudioUserData%`, `%FLStudioData%`, `%FLStudioProjectData%`, `%ILSharedData%`) | Confirmed |
 | Plugin Identity & State | `PluginName` (`eid 201`) + `PluginData` (`eid 213`) | `Native` state is opaque proprietary bytes; `Fruity Wrapper` encloses `u32 version` + `(u32 tag, u64 len, payload)` sub-chunks (`52` UID, `54` display name, `55` binary path) | Framing confirmed; plugin DSP state opaque/inferred only |
 
 > [!NOTE]
