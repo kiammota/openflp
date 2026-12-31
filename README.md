@@ -1,9 +1,13 @@
+<div align="center">
+
 # 🐛🥕 openFLP
 
 [![CI](https://github.com/kiammota/openflp/actions/workflows/ci.yml/badge.svg)](https://github.com/kiammota/openflp/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/openflp.svg)](https://crates.io/crates/openflp)
 [![docs.rs](https://docs.rs/openflp/badge.svg)](https://docs.rs/openflp)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+</div>
 
 openFLP is a Rust library for reading, editing and writing FL Studio project files (`.flp`). It does not require FL Studio or an external parser.
 
