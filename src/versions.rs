@@ -107,6 +107,22 @@ impl FlVersion {
         self.major > MAX_KNOWN_VERSION.0
             || (self.major == MAX_KNOWN_VERSION.0 && self.minor > MAX_KNOWN_VERSION.1)
     }
+
+    /// Returns `true` if FL Studio stored project tempo as integer `u16` BPM (`eid 66`) instead of
+    /// `eid 156` (`TempoMillis`), i.e., pre-FL 11 releases (`major < 11`).
+    ///
+    /// Confirmed against FL Studio `10.0.0.9` (`FL.exe`), which ignores `eid 156` and reads/writes `eid 66`.
+    #[inline]
+    pub const fn uses_legacy_tempo(&self) -> bool {
+        self.major < 11
+    }
+
+    /// Returns `true` if mixer inserts emit `eid 201` + `eid 212` slot triplets without `eid 98`
+    /// (`MixerSlotIndex`), i.e., pre-FL 11 releases (`major < 11`).
+    #[inline]
+    pub const fn uses_legacy_mixer_slots(&self) -> bool {
+        self.major < 11
+    }
 }
 
 impl fmt::Display for FlVersion {
@@ -245,8 +261,12 @@ impl FormatProfile {
             61
         } else if triplet >= (12, 0, 0) {
             49
-        } else {
+        } else if triplet >= (11, 0, 0) {
             47
+        } else if triplet >= (9, 8, 0) {
+            22
+        } else {
+            16
         };
 
         // Empirically observed in eid 236.
@@ -267,8 +287,20 @@ impl FormatProfile {
             MixerRoutingLayout::Fixed105
         };
 
-        let default_playlist_tracks = if triplet >= (12, 9, 0) { 500 } else { 199 };
-        let max_mixer_slots = if triplet >= (26, 2, 0) { 25 } else { 10 };
+        let default_playlist_tracks = if triplet >= (12, 9, 0) {
+            500
+        } else if triplet >= (11, 0, 0) {
+            199
+        } else {
+            99
+        };
+        let max_mixer_slots = if triplet >= (26, 2, 0) {
+            25
+        } else if triplet >= (11, 0, 0) {
+            10
+        } else {
+            8
+        };
         let mixer_place_base = if triplet >= (24, 2, 0) {
             0x7000
         } else {
@@ -351,15 +383,15 @@ pub struct CompatibilityEntry {
 pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
     &[
         CompatibilityEntry {
-            version_range: "10.0 - 10.9",
+            version_range: "10.0 - 10.0.9",
             series: VersionSeries::Fl10,
             container_and_events: SupportLevel::ValidatedRealFiles,
-            semantic_model: SupportLevel::PartiallyInterpreted,
+            semantic_model: SupportLevel::ValidatedRealFiles,
             lossless_roundtrip: SupportLevel::ValidatedRealFiles,
-            editing: SupportLevel::SyntheticTested,
-            creation: SupportLevel::SyntheticTested,
-            fl_studio_acceptance: SupportLevel::Unknown,
-            notes: "ANSI strings; 32B playlist items; 47B playlist tracks; 105x5B mixer",
+            editing: SupportLevel::ValidatedRealFiles,
+            creation: SupportLevel::ValidatedRealFiles,
+            fl_studio_acceptance: SupportLevel::ValidatedRealFiles,
+            notes: "ANSI strings; eid 66 tempo; 32B playlist items (99 tracks); 22B tracks; 105x5B mixer (8 FX slots via 201+212); opened/saved/rendered in FL Studio 10.0.0.9",
         },
         CompatibilityEntry {
             version_range: "11.0 - 11.1",

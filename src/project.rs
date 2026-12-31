@@ -966,6 +966,7 @@ struct SemanticInterpreter {
     pending_loop_channel: Option<u16>,
     pending_cut_groups: Option<u32>,
     next_mixer_insert: usize,
+    saw_mixer_slot_index: bool,
 }
 
 impl SemanticInterpreter {
@@ -1007,6 +1008,7 @@ impl SemanticInterpreter {
             pending_loop_channel: None,
             pending_cut_groups: None,
             next_mixer_insert: 0,
+            saw_mixer_slot_index: false,
         }
     }
 
@@ -1241,12 +1243,14 @@ impl SemanticInterpreter {
                     ins.latency_in_ms = lat_in;
                 }
                 self.pending_plugin_name = None;
+                self.saw_mixer_slot_index = false;
                 self.section = ActiveSection::MixerInsert {
                     insert_idx,
                     slot_idx: None,
                 };
             }
             KnownEvent::MixerSlotIndex => {
+                self.saw_mixer_slot_index = true;
                 let slot_num = ev.payload.as_u32().unwrap_or(0) as u16;
                 let insert_idx = match self.section {
                     ActiveSection::MixerInsert { insert_idx, .. } => insert_idx,
@@ -1516,7 +1520,7 @@ impl SemanticInterpreter {
                         ActiveSection::MixerInsert {
                             insert_idx,
                             slot_idx: Some(si),
-                        } => {
+                        } if self.saw_mixer_slot_index => {
                             if let Some(slot) = self
                                 .mixer
                                 .inserts
@@ -1525,6 +1529,20 @@ impl SemanticInterpreter {
                             {
                                 slot.plugin.set_name_in_place(name);
                             }
+                        }
+                        ActiveSection::MixerInsert { insert_idx, .. } => {
+                            // Pre-FL 11 projects do not emit `eid 98` (MixerSlotIndex); each
+                            // `PluginName` (`eid 201`) inside a MixerInsert starts the next
+                            // populated effect slot, with its slot index confirmed by `eid 212`.
+                            let ins = &mut self.mixer.inserts[insert_idx];
+                            let new_vec_idx = ins.slots.len();
+                            let mut slot = MixerSlot::new(new_vec_idx as u16);
+                            slot.plugin.set_name_in_place(name);
+                            ins.slots.push(slot);
+                            self.section = ActiveSection::MixerInsert {
+                                insert_idx,
+                                slot_idx: Some(new_vec_idx),
+                            };
                         }
                         _ => {
                             self.pending_plugin_name = Some(name);
@@ -1573,32 +1591,43 @@ impl SemanticInterpreter {
             }
             KnownEvent::WindowPositions => {
                 if let Some(b) = ev.payload.as_bytes() {
-                    if let Some(&flags) = b.get(16) {
-                        let threaded = (flags & 0x40) != 0;
-                        let smart_disable = (flags & 0x20) != 0;
-                        match self.section {
-                            ActiveSection::Channel(ci) => {
-                                if let Some(ch) = self.channels.get_mut(ci) {
-                                    ch.plugin.cpu_threaded = Some(threaded);
-                                    ch.plugin.cpu_smart_disable = Some(smart_disable);
-                                }
+                    let threaded_smart = b
+                        .get(16)
+                        .map(|&flags| ((flags & 0x40) != 0, (flags & 0x20) != 0));
+                    match self.section {
+                        ActiveSection::Channel(ci) => {
+                            if let (Some(ch), Some((threaded, smart_disable))) =
+                                (self.channels.get_mut(ci), threaded_smart)
+                            {
+                                ch.plugin.cpu_threaded = Some(threaded);
+                                ch.plugin.cpu_smart_disable = Some(smart_disable);
                             }
-                            ActiveSection::MixerInsert {
-                                insert_idx,
-                                slot_idx: Some(si),
-                            } => {
-                                if let Some(slot) = self
-                                    .mixer
-                                    .inserts
-                                    .get_mut(insert_idx)
-                                    .and_then(|ins| ins.slots.get_mut(si))
-                                {
+                        }
+                        ActiveSection::MixerInsert {
+                            insert_idx,
+                            slot_idx: Some(si),
+                        } => {
+                            if let Some(slot) = self
+                                .mixer
+                                .inserts
+                                .get_mut(insert_idx)
+                                .and_then(|ins| ins.slots.get_mut(si))
+                            {
+                                if !self.saw_mixer_slot_index && b.len() >= 8 {
+                                    let win_insert =
+                                        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                                    let win_slot = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                                    if win_insert == insert_idx && win_slot < 64 {
+                                        slot.index = win_slot as u16;
+                                    }
+                                }
+                                if let Some((threaded, smart_disable)) = threaded_smart {
                                     slot.plugin.cpu_threaded = Some(threaded);
                                     slot.plugin.cpu_smart_disable = Some(smart_disable);
                                 }
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
                 }
             }

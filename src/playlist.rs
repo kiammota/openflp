@@ -279,9 +279,9 @@ impl PlaylistTrack {
         Self::from_raw(Arc::from(raw))
     }
 
-    /// Serializes `eid 238` (`PlaylistTrackInfo`) for the target `track_bytes` layout (`47..=70`).
+    /// Serializes `eid 238` (`PlaylistTrackInfo`) for the target `track_bytes` layout (`16..=70`).
     pub fn to_bytes(&self, track_bytes: usize) -> Result<Vec<u8>> {
-        let target_len = track_bytes.max(47);
+        let target_len = track_bytes.max(16);
         let mut out = if self.raw_info.len() >= target_len {
             self.raw_info[..target_len].to_vec()
         } else {
@@ -305,7 +305,9 @@ impl PlaylistTrack {
             out[12] = u8::from(en);
         }
         if let Some(h) = self.height {
-            out[13..17].copy_from_slice(&h.to_le_bytes());
+            if out.len() >= 17 {
+                out[13..17].copy_from_slice(&h.to_le_bytes());
+            }
         }
         if let Some(perf) = self.performance {
             if out.len() >= 46 {
@@ -328,7 +330,7 @@ impl PlaylistTrack {
             } else if locked {
                 return Err(OpenFlpError::UnsupportedWrite {
                     feature: "PlaylistTrack::locked",
-                    reason: "47-byte track struct (FL < 12.0) cannot store lock bit".to_string(),
+                    reason: "pre-FL 12 track struct (< 48 bytes) cannot store lock bit".to_string(),
                 });
             }
         }
