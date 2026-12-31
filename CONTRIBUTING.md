@@ -24,7 +24,9 @@ This project follows a strict clean-room, evidence-driven workflow so it can rem
 | Event stream | `src/events.rs` | Raw event ID catalog (`KnownEvent`), `0xAC` (`eid 172`) size rule, streaming iterator |
 | Version profiles | `src/versions.rs` | `FlVersion`, `FormatProfile`, `MAX_KNOWN_VERSION`, compatibility matrix |
 | Domain models | `src/channels.rs`, `src/patterns.rs`, `src/playlist.rs`, `src/mixer.rs`, `src/automation.rs`, `src/plugins.rs`, `src/samples.rs`, `src/project.rs` | Semantic structs and non-destructive `Arc<[u8]>` / raw payload retention |
-| Integration & fuzz tests | `tests/integration_versions.rs`, `tests/semantic_fidelity.rs`, `tests/robustness_and_fuzz.rs` | Historical compatibility, musical values, truncation/bounds fuzzing |
+| Serialization & builder | `src/writer.rs` | Lossless byte-for-byte emitter, semantic patcher, `Project::new()`, `WriteOptions` |
+| Integration & fuzz tests | `tests/integration_versions.rs`, `tests/semantic_fidelity.rs`, `tests/write_roundtrip_and_edit.rs`, `tests/robustness_and_fuzz.rs` | Historical coverage, musical parity, round-trip/edit/creation, truncation fuzzing |
+| Documentation & specs | `docs/FORMAT_SPEC.md`, `docs/COMPATIBILITY.md`, `docs/PLUGINS_AND_LIMITS.md`, `CHANGELOG.md` | Binary layout tables, operation matrix, atomic write/limit semantics, release history |
 | Python inspection suite | `python/openflp_tools/` | Reverse-engineering helpers (`inspect`, `group`, `diff`, `batch`, `compare-rust`) |
 
 ---

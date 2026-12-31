@@ -30,9 +30,10 @@
 ## Real-Corpus Empirical Observations
 
 - **User project corpus verification**: **1,394 / 1,394 real `.flp` files** (`12,856.43 MiB`, `4,587,023` events across `25.1.6.4997`, `25.2.3.5171`, `26.1.1.5547`, `26.1.7.5654`) parsed with `0` errors, `0` partial record remainders, and **1,394 / 1,394** byte-for-byte lossless round-trip.
-- **Controlled semantic edits verification**: All **44 / 44** primary non-backup projects passed controlled simultaneous edits (BPM, channel volume/pan/name, pattern note pitch/velocity, playlist clip position/length, mixer insert volume/pan/stereo separation, and automation point values) with exact re-parse parity, preserved uncataloged events/opaque plugins, and second-pass round-trip idempotency.
+- **Controlled semantic edits verification**: All **44 / 44** primary non-backup projects plus **63 / 63** diverse backup projects (covering **27** distinct `(version, markers, automation_links, sends, >10 slots, wrapper)` feature profiles) passed controlled simultaneous edits (BPM, channel volume/pan/name, pattern note pitch/velocity, playlist clip position/length, mixer insert volume/pan/stereo separation, and automation point values) with exact re-parse parity, preserved uncataloged events/opaque plugins, and second-pass round-trip idempotency. All **107 / 107** tested projects also passed isolated single-field BPM mutation with every non-tempo raw event preserved identically in order and bytes.
 - **Real FL Studio `FL64.exe` (`26.1.7.5654`) verification**:
-  - `Project::new()` (with sampler, pattern notes, playlist clips, mixer routing, and automation link), edited `Empty.flp`, and edited FL 25/26 projects without interactive VST/missing-sample dialogs rendered cleanly via `/R /Ewav` with `exit = 0`.
+  - `Project::new()` (`00_created_demo.flp` -> `589,082 B` WAV), edited `Empty.flp` (`312,316 B` WAV), and **3** edited FL 25/26 user projects without interactive VST/missing-sample dialogs rendered cleanly via `/R /Ewav` with `exit = 0`.
+  - Differential WAV verification on generated projects confirmed FL Studio's engine honors OpenFLP-written tempo (`120 BPM` `3.479s` vs `240 BPM` `2.727s`) and channel volume (`1.0` `rms=0.22662` vs `0.25` `rms=0.01867`).
   - Projects containing interactive third-party VST prompts or missing assets stall headless `/R /Ewav` identically on both unmodified originals and edited copies and require interactive GUI opening.
 
 ---

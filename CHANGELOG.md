@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - Unreleased (Release Candidate)
+
+### Added
+
+- **Container & Binary Reader (`container`, `reader`, `events`, `error`)**:
+  - `#![forbid(unsafe_code)]` clean-room FLP container (`FLhd` / `FLdt`) and event stream parser.
+  - Configurable `ParseLimits` (`max_file_bytes`, `max_data_chunk_bytes`, `max_event_payload_bytes`, `max_events`, `max_records_per_event`) validated prior to allocation, checked arithmetic, and bounded LEB128 varints.
+  - Ordered raw event stream preserving exact event offsets, original non-minimal varints, extra container header bytes, trailing chunk bytes, and uncataloged events.
+  - Context-sensitive `0xAC` (`eid 172`) framing supporting both historical UTF-16LE track names (`<= FL 25.2`) and `3`-byte payloads (`FL 25.2.3+`).
+- **Historical Version Detection & Profiles (`versions`, `diagnostics`)**:
+  - Support across FL Studio `10` through `2026.2`, distinguishing empirically validated builds from synthetically tested eras (`10.0–10.8`, `26.2`).
+  - Explicit `DiagnosticCode::PostKnownVersion` warnings for future versions above `MAX_KNOWN_VERSION` (`26.2`).
+  - Public `compatibility_matrix()` describing per-era structures (`Ansi`/`Utf16Le`, `32B`/`60B`/`80B`/`88B` playlist items, `47B`–`70B` track metadata, dynamic vs fixed mixer routing, `0..=24` mixer slots in `26.2`).
+- **Semantic Model (`project`, `channels`, `patterns`, `playlist`, `mixer`, `automation`, `plugins`, `samples`)**:
+  - Project tempo (`eid 156` milli-BPM and legacy `eid 66`), time signature, PPQ, project info/metadata, markers, and scale highlighting.
+  - Channel rack properties (type, name, color, sample reference + FL path macros, mixer routing, polyphony, envelope, echo, tracking, filter/FX levels).
+  - Patterns, `24`-byte note records (position, duration, key, velocity, pan, mod X/Y, slide/flags, fine pitch, release), and pattern controller events.
+  - Playlist arrangements, track metadata (`PlaylistTrack`), pattern/audio/automation clips (`PlaylistItem`), cuts, offsets, fades, pitch, stretch, and group links.
+  - Mixer inserts, sends, slot indices (`0..=24` in FL 2026.2), Master flags, and `eid 225` initial control mappings (volume, pan, stereo separation, slot mix).
+  - Automation clips, interpolation curves, tension, LFO parameters, automation links (`eid 225`/`216`), and remote controller links.
+  - Native plugin names and `Fruity Wrapper` TLV metadata (`wrapped_name`, `wrapped_path`, `plugin_uid`) with zero-copy `Arc<[u8]>` preservation of proprietary plugin states.
+- **Lossless Writing, Typed Editing & Project Creation (`writer`, `WriteOptions`)**:
+  - Lossless byte-for-byte round-trip (`Project::to_bytes`, `write_to`, `write_file`) verified against unmodified real FL Studio projects.
+  - Non-destructive semantic patching for tempo, metadata, markers, channels, pattern notes/controllers, playlist arrangements/items, mixer inserts/sends/slots, automations, and links while leaving untouched events and opaque plugin blobs intact.
+  - Programmatic project builder (`Project::new`, `Project::new_for_series`, `Project::new_for_version`) supporting `Fl10` through `Fl2026`.
+  - Safe overwrite protection (`allow_overwrite: false` by default via `create_new(true)`), unique atomic sibling temp staging (`sync_all` + `rename`) when `allow_overwrite: true`, `WriteOptions` bounds checks, and explicit `OpenFlpError::UnsupportedWrite` errors for unsafe opaque mutations.
+- **Tooling, Examples, CI & Benchmarks**:
+  - Optional `serde` feature for JSON export (`dump_json`), CLI inspector (`inspect_flp`), write/edit demo (`write_demo`), read-only corpus validator (`validate_corpus`), and throughput benchmarks (`parse_benchmark`).
+  - Standalone Python reverse-engineering and differential test suite under `python/` (`pytest`, dev-only; zero runtime dependency).
+  - Cross-platform GitHub Actions CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) including dedicated MSRV `1.80.0` verification.

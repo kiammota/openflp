@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
-description = "Independent Rust library for reading and structurally interpreting FL Studio (.flp) project files"
+description = "Independent Rust library for reading, inspecting, editing, and creating FL Studio (.flp) project files"
 homepage = "https://github.com/kiammota/openflp"
 repository = "https://github.com/kiammota/openflp"
 documentation = "https://docs.rs/openflp"
@@ -38,6 +38,10 @@ path = "examples/inspect_flp.rs"
 name = "dump_json"
 path = "examples/dump_json.rs"
 required-features = ["serde"]
+
+[[example]]
+name = "write_demo"
+path = "examples/write_demo.rs"
 
 [[example]]
 name = "validate_corpus"

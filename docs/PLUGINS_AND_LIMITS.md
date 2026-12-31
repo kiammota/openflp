@@ -37,10 +37,18 @@ Varint decoding (`read_varint`) rejects encodings longer than 5 bytes or overflo
 
 `WriteOptions` enforces resource bounds and file safety when serializing `.flp` files:
 
-- `allow_overwrite` (`false` by default — `Project::write_file` refuses to overwrite existing files via `create_new(true)`; enabling `allow_overwrite: true` uses atomic temp-file write + `sync_all` + `rename`)
+- `allow_overwrite` (`false` by default — `Project::write_file` refuses to overwrite existing files via `OpenOptions::create_new(true)`, failing with `AlreadyExists` if the destination exists).
 - `max_file_bytes` (default `512 MiB`)
 - `max_data_chunk_bytes` (default `512 MiB`, also bounded by `u32::MAX` chunk headers)
 - `max_event_payload_bytes` (default `256 MiB`)
 - `max_events` (default `2_000_000`)
 
 Direct partial mutation of opaque plugin blobs (`PluginState::state`) or parsed `FruityWrapperInfo` without updating `state` is rejected with `OpenFlpError::UnsupportedWrite`.
+
+### Platform Atomic Write Guarantees & Limitations
+
+When `allow_overwrite: true` is used in `Project::write_file_with_options`:
+
+1. **Staging file**: OpenFLP creates a unique sibling temporary file `.{filename}.openflp-tmp-{pid}-{seq}` using `create_new(true)`, writes the full `.flp` buffer, calls `file.sync_all()`, and cleans up the staging file on error.
+2. **Linux & macOS (POSIX)**: `std::fs::rename` atomically replaces the destination directory entry on the same filesystem even if readers hold the old inode open; note that directory metadata `fsync` on the parent directory is not performed automatically.
+3. **Windows**: `std::fs::rename` delegates to existing-target replacement semantics in Win32 (`MoveFileExW` / `SetFileInformationByHandle`). Replacement succeeds atomically when the target is not locked, but **returns an I/O permission/sharing error if FL Studio or another process currently holds an exclusive handle on the target `.flp`** (without corrupting the original file). On any platform, cross-filesystem targets are avoided by always staging in the target's parent directory.

@@ -22,7 +22,7 @@ OpenFLP is an independent library for reading, interpreting, editing, and creati
 
 The reader preserves unknown events, non-minimal varints, extra header bytes, trailing bytes, and opaque plugin data intact so unmodified projects serialize back **byte-for-byte identically**. OpenFLP does not require FL Studio, Haze, or Python to run.
 
-**Current scope** · Read, lossless round-trip (1,870/1,870 real files), non-destructive semantic editing, and programmatic project creation across FL Studio 10 through 2026.2. See the [compatibility matrix](docs/COMPATIBILITY.md) for per-operation validation tiers.
+**Current scope** · Read, lossless round-trip (`1,394/1,394` real user corpus + factory demos), non-destructive semantic editing, and programmatic project creation across FL Studio 10 through 2026.2. See the [compatibility matrix](docs/COMPATIBILITY.md) for per-operation validation tiers.
 
 ## Quick start
 
@@ -132,9 +132,17 @@ Some fields depend on the FL Studio version. Native plugin state may remain opaq
 | 2026.2 | Synthetic fixtures (`25` mixer slots) | Synthetic fixtures | Local FL install is `26.1.7` |
 | Later versions | Best-effort parsing with diagnostic | Explicit error on unsupported edits | Unknown |
 
-Across two read-only validation corpora (**1,870** factory/demo/user files totaling `13.35 GiB`, plus a focused **1,394-file** user project corpus totaling `12.85 GiB` across builds `25.1.6.4997`–`26.1.7.5654`), **100%** parsed cleanly, round-tripped **byte-for-byte identically**, and passed controlled multi-domain edits (`44/44` primary projects). Created projects and edited copies without third-party VST modal prompts also rendered cleanly through installed `FL64.exe` (`26.1.7.5654 /R /Ewav`, `exit = 0`); interactive GUI opening/resave checks remain documented in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+Across two read-only validation corpora (**1,870** factory/demo/user files totaling `13.35 GiB`, plus a focused **1,394-file** user project corpus totaling `12.85 GiB` across builds `25.1.6.4997`–`26.1.7.5654`), **100%** parsed cleanly, round-tripped **byte-for-byte identically**, and passed controlled multi-domain edits (`44/44` primary projects + `63/63` diverse backups across `27` distinct feature profiles, plus `107/107` isolated single-field edits). Created projects, differential BPM/volume cases, and edited copies without third-party VST modal prompts rendered cleanly through installed `FL64.exe` (`26.1.7.5654 /R /Ewav`, `exit = 0`); interactive GUI opening/resave checks remain documented in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
-See the [compatibility matrix](docs/COMPATIBILITY.md) for precise version ranges, tested features and known gaps.
+See [the compatibility matrix](docs/COMPATIBILITY.md) for precise version ranges, tested features and known gaps.
+
+### Guarantees by operation
+
+- **Read**: Zero-copy `Arc<[u8]>` plugin payloads, pre-allocation bounds (`ParseLimits`), `#![forbid(unsafe_code)]`, and explicit `DiagnosticCode::PostKnownVersion` warnings above `26.2`.
+- **Lossless round-trip**: Unmodified projects re-emit original `FLhd`/`FLdt` bytes verbatim, preserving uncataloged events, non-minimal varints, trailing bytes, and opaque plugin states.
+- **Typed editing**: Non-destructive section patching for tempo, metadata, markers, channels, pattern notes/controllers, playlist arrangements/clips, mixer inserts/routing/slots, automations, and links; unsafe mutations to opaque blobs return `OpenFlpError::UnsupportedWrite`.
+- **Project creation**: Programmatic construction (`Project::new`, `Project::new_for_series`, `Project::new_for_version`) across `Fl10`–`Fl2026`.
+- **Overwrite & atomicity**: `Project::write_file` refuses to overwrite existing files by default (`create_new(true)`); `allow_overwrite: true` uses sibling staging + `sync_all` + `rename` (POSIX atomic inode replacement; Windows fails cleanly if locked by an open DAW process). See [Plugins and limits](docs/PLUGINS_AND_LIMITS.md#platform-atomic-write-guarantees--limitations).
 
 ## Safety
 
@@ -183,13 +191,39 @@ Unmodified models emit the exact original container and event bytes; modified se
 
 See [the format specification](docs/FORMAT_SPEC.md) for binary layouts and [plugin handling](docs/PLUGINS_AND_LIMITS.md) for opaque state and read/write limits.
 
+### Source tree
+
+```text
+openflp/
+|-- src/
+|   |-- container.rs     FLhd / FLdt chunk framing and ParseLimits
+|   |-- reader.rs        Checked binary primitives, varints, ANSI/UTF-16LE codecs
+|   |-- events.rs        Ordered raw event stream and 0xAC length handling
+|   |-- versions.rs      FlVersion, FormatProfile, MAX_KNOWN_VERSION, matrix
+|   |-- project.rs       Project model, builders, top-level event dispatch
+|   |-- channels.rs      Channel rack properties, envelopes, polyphony, echo, tracking
+|   |-- patterns.rs      Patterns, 24-byte Note records, controller events
+|   |-- playlist.rs      Arrangements, 32/60/80/88B items, 47-70B tracks, markers
+|   |-- mixer.rs         Inserts, 0..=24 slots, dynamic/fixed routing, sends
+|   |-- automation.rs    Curves, tension, LFO settings, init values, links
+|   |-- plugins.rs       Native identification and Fruity Wrapper TLV decoding
+|   |-- samples.rs       Sample references and FL path macro detection
+|   |-- writer.rs        Lossless round-trip emitter, semantic patcher, WriteOptions
+|   `-- diagnostics.rs   Compatibility warnings and raw-context preservation
+|-- examples/            inspect_flp, dump_json, write_demo, validate_corpus
+|-- tests/               historical versions, semantic fidelity, write/edit, fuzzing
+|-- benches/             Throughput benchmarks (small / medium / large)
+|-- docs/                FORMAT_SPEC.md, COMPATIBILITY.md, PLUGINS_AND_LIMITS.md
+`-- python/              Optional clean-room inspection CLI & pytest suite
+```
+
 ## Performance
 
-- **Corpus validation + lossless round-trip** (`validate_corpus --release --roundtrip`): `1,870 / 1,870` files (`13,351.05 MiB`, `5,908,309` events) in `42.632s` (`313.2 MiB/s`).
+- **Corpus validation + lossless round-trip** (`validate_corpus --release --roundtrip`): `1,394 / 1,394` user `.flp` files (`12,856.43 MiB`, `4,587,023` events) in `29.174s` (`440.7 MiB/s`), plus `44/44` primary and `63/63` diverse backup controlled edits and `107/107` isolated single-field edits.
 - **Throughput (`cargo bench`)**:
-  - `small` (`3,342 B`, 64 notes): `raw=2738.1 MiB/s`, `read=766.0 MiB/s`, `lossless_w=670.6 MiB/s`, `edit_w=478.2 MiB/s`, `rt=304.2 MiB/s`, `create_w=46.481 ms` (250 iters)
-  - `medium` (`94,808 B`, 2k notes): `raw=12274.8 MiB/s`, `read=545.7 MiB/s`, `lossless_w=461.5 MiB/s`, `edit_w=419.3 MiB/s`, `rt=236.1 MiB/s`, `create_w=14.165 ms` (50 iters)
-  - `large` (`755,064 B`, 20k notes): `raw=15470.2 MiB/s`, `read=791.8 MiB/s`, `lossless_w=551.9 MiB/s`, `edit_w=533.0 MiB/s`, `rt=358.5 MiB/s`, `create_w=19.463 ms` (15 iters)
+  - `small` (`3,342 B`, 64 notes): `raw=2796.8 MiB/s`, `read=644.6 MiB/s`, `lossless_w=671.1 MiB/s`, `edit_w=474.0 MiB/s`, `rt=388.8 MiB/s`, `create_w=4.948 ms` (250 iters)
+  - `medium` (`94,808 B`, 2k notes): `raw=13446.8 MiB/s`, `read=464.1 MiB/s`, `lossless_w=456.8 MiB/s`, `edit_w=398.7 MiB/s`, `rt=259.3 MiB/s`, `create_w=9.453 ms` (50 iters)
+  - `large` (`755,064 B`, 20k notes): `raw=3760.5 MiB/s`, `read=812.0 MiB/s`, `lossless_w=614.1 MiB/s`, `edit_w=574.8 MiB/s`, `rt=396.9 MiB/s`, `create_w=13.211 ms` (15 iters)
 
 Run the benchmarks locally for your own measurements.
 
@@ -247,6 +281,7 @@ The Python command assumes the development package is installed or its source di
 | [Compatibility matrix](docs/COMPATIBILITY.md) | Version coverage and validation gaps |
 | [Plugins and limits](docs/PLUGINS_AND_LIMITS.md) | Plugin state handling and resource bounds |
 | [Contributing](CONTRIBUTING.md) | Investigation workflow, tests and fixture guidelines |
+| [Changelog](CHANGELOG.md) | Release history and 0.1.0 notes |
 
 ## Contributing
 
