@@ -922,11 +922,36 @@ fn parses_and_edits_post_slot_98_mixer_slots_eid53_grouped_clips_and_playlist_vi
         .unwrap();
     assert_eq!(&re_encoded[12..16], &packed_track.to_le_bytes());
 
-    // 3. PlaylistView (`eid 242`) zoom_x stored at f64 bytes[12..20]
+    // 3. PlaylistView (`eid 242`) 28B viewport layout (`scroll_x` f64@4, `zoom_x` f64@12, `scroll_y` i32@20, `track_height` i32@24)
     let mut pv_raw = vec![0u8; 28];
+    pv_raw[4..12].copy_from_slice(&13231.424453347345f64.to_le_bytes());
     pv_raw[12..20].copy_from_slice(&8.0f64.to_le_bytes());
+    pv_raw[20..24].copy_from_slice(&672i32.to_le_bytes());
+    pv_raw[24..28].copy_from_slice(&16i32.to_le_bytes());
     let pv = PlaylistView::from_arc(Arc::from(pv_raw));
+    assert_eq!(pv.scroll_x, 13231);
+    assert!((pv.scroll_x_exact().unwrap() - 13231.424453347345).abs() < 1e-9);
     assert_eq!(pv.zoom_x, Some(8.0));
+    assert_eq!(pv.scroll_y, 672);
+    assert_eq!(pv.track_height(), Some(16));
+
+    // 3b. Real FL 26 / DEFAULT_LFO_TAIL_112 AutomationLfo decoding (after sub-envelope block)
+    let clip = openflp::AutomationClip::new(
+        0,
+        vec![openflp::AutomationPoint {
+            position_delta: 0.0,
+            value: 0.5,
+            tension: 0.0,
+            mode: openflp::AutomationCurveMode::SingleCurve,
+            flag: 0,
+        }],
+    );
+    let lfo = clip.lfo.expect("real 112B tail must decode AutomationLfo");
+    assert_eq!(lfo.amount, 64);
+    assert_eq!(lfo.mode, 0);
+    assert_eq!(lfo.switch, 0);
+    assert_eq!(lfo.speed, 45819);
+    assert_eq!(lfo.phase, 0);
 
     // 4. Fl11 & Fl12.1 both omit eid 98 in legacy_mixer_slots
     assert!(openflp::FlVersion::parse("11.1.0")
