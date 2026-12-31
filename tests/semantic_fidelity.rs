@@ -520,6 +520,7 @@ fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
     w.u8(42, 0);
     w.var(236, &[0; 12]);
     w.var(235, &[0, 1]);
+    w.u32(147, 0);
     w.utf16(204, "Drum bus");
     w.u32(149, 0xff332211);
     w.u8(42, 1);
@@ -532,6 +533,8 @@ fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
     assert_eq!(project.mixer.inserts.len(), 2);
     assert_eq!(project.mixer.inserts[0].name, None);
     assert_eq!(project.mixer.inserts[0].routed_to, vec![1]);
+    assert_eq!(project.mixer.inserts[0].output, Some(0));
+    assert_eq!(project.mixer.inserts[1].output, None);
     assert_eq!(project.mixer.inserts[1].name.as_deref(), Some("Drum bus"));
     assert_eq!(project.mixer.inserts[1].flags_byte, Some(1));
     assert_eq!(project.mixer.inserts[1].routed_to, vec![0]);

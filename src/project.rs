@@ -1141,9 +1141,11 @@ impl SemanticInterpreter {
         // FL-written files put insert headers before parameters; older OpenFLP
         // writers put them after routing. Preserve both layouts.
         let first_params = raw_events.iter().position(|event| event.id == 236);
-        let first_flags = raw_events.iter().position(|event| event.id == 42);
+        let first_header = raw_events
+            .iter()
+            .position(|event| matches!(event.id, 42 | 149 | 204));
         self.mixer_headers_before_params =
-            matches!((first_flags, first_params), (Some(flags), Some(params)) if flags < params);
+            matches!((first_header, first_params), (Some(header), Some(params)) if header < params);
         self.mixer_parameter_count = raw_events.iter().filter(|event| event.id == 236).count();
         for ev in raw_events {
             self.process_event(ev);
@@ -1233,14 +1235,19 @@ impl SemanticInterpreter {
             return;
         };
 
-        // Insert headers precede their parameter record. Routing ends the previous
-        // insert, so header fields following it belong to the next insert.
+        // The first header can precede the mixer count in older FLP files.
+        if self.mixer_headers_before_params
+            && self.next_mixer_insert == 0
+            && matches!(ev.id, 42 | 149 | 204)
+        {
+            self.mixer_header_pending = true;
+        }
+
+        // Routing and I/O belong to the preceding insert. Header fields
+        // identify the next insert before its parameter record.
         if self.mixer_header_pending
             && self.next_mixer_insert < self.mixer_parameter_count
-            && matches!(
-                ev.id,
-                42 | 49 | 95 | 147 | 149 | 154 | 155 | 165 | 166 | 204
-            )
+            && matches!(ev.id, 42 | 95 | 149 | 204)
         {
             let insert_idx = self.ensure_mixer_insert(self.next_mixer_insert);
             self.section = ActiveSection::MixerInsert {
