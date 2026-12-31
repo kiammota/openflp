@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::automation::{
-    parse_automation_data, parse_automation_lfo, parse_init_controls, AutomationClip,
+    parse_automation_data, parse_automation_lfo, parse_init_controls_with_base, AutomationClip,
     AutomationLink, AutomationPoint, AutomationTarget, InitControlEntry, LinkKind,
     RemoteControllerLink,
 };
@@ -2349,7 +2349,10 @@ impl SemanticInterpreter {
             }
             KnownEvent::AutomationLink => {
                 if let Some(arc) = ev.payload.as_arc_bytes() {
-                    if let Some(link) = AutomationLink::from_arc(Arc::clone(arc)) {
+                    if let Some(link) = AutomationLink::from_arc_with_base(
+                        Arc::clone(arc),
+                        self.profile.mixer_place_base,
+                    ) {
                         self.automation_links.push(link);
                     }
                 }
@@ -2365,13 +2368,19 @@ impl SemanticInterpreter {
             KnownEvent::RemoteControllerLink => {
                 if let Some(arc) = ev.payload.as_arc_bytes() {
                     self.remote_links
-                        .push(RemoteControllerLink::from_arc(Arc::clone(arc)));
+                        .push(RemoteControllerLink::from_arc_with_base(
+                            Arc::clone(arc),
+                            self.profile.mixer_place_base,
+                        ));
                 }
             }
             KnownEvent::InitControlValues => {
                 if let Some(arc) = ev.payload.as_arc_bytes() {
-                    let (entries, remainder) =
-                        parse_init_controls(arc, self.limits.max_records_per_event);
+                    let (entries, remainder) = parse_init_controls_with_base(
+                        arc,
+                        self.limits.max_records_per_event,
+                        self.profile.mixer_place_base,
+                    );
                     if remainder != 0 {
                         self.diagnostics.push(Diagnostic {
                             severity: Severity::Warning,

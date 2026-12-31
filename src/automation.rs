@@ -450,8 +450,14 @@ pub struct AutomationLink {
 }
 
 impl AutomationLink {
-    /// Parses an `eid 227` (`AutomationLink`) payload.
+    /// Parses an `eid 227` (`AutomationLink`) payload using the modern `0x7000` mixer place base.
     pub fn from_arc(raw: Arc<[u8]>) -> Option<Self> {
+        Self::from_arc_with_base(raw, MIXER_PLACE_BASE)
+    }
+
+    /// Parses an `eid 227` (`AutomationLink`) payload using an explicit `mixer_place_base`
+    /// (`0x2000` in FL `< 24.2`, `0x7000` in `24.2+`).
+    pub fn from_arc_with_base(raw: Arc<[u8]>, mixer_place_base: u32) -> Option<Self> {
         if raw.len() < 16 {
             return None;
         }
@@ -472,7 +478,7 @@ impl AutomationLink {
             output_index,
             source_id,
             raw_target,
-            target: AutomationTarget::decode(raw_target),
+            target: AutomationTarget::decode_with_base(raw_target, mixer_place_base),
             smoothing,
             formula: None,
         })
@@ -558,13 +564,20 @@ pub struct RemoteControllerLink {
 }
 
 impl RemoteControllerLink {
-    /// Parses a `RemoteControllerLink` (`eid 226`) payload.
+    /// Parses a `RemoteControllerLink` (`eid 226`) payload using the modern `0x7000` mixer place base.
     pub fn from_arc(raw: Arc<[u8]>) -> Self {
+        Self::from_arc_with_base(raw, MIXER_PLACE_BASE)
+    }
+
+    /// Parses a `RemoteControllerLink` (`eid 226`) payload using an explicit `mixer_place_base`
+    /// (`0x2000` in FL `< 24.2`, `0x7000` in `24.2+`).
+    pub fn from_arc_with_base(raw: Arc<[u8]>, mixer_place_base: u32) -> Self {
         let source_id =
             (raw.len() >= 4).then(|| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]));
         let parameter_id =
             (raw.len() >= 12).then(|| u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]));
-        let target = parameter_id.map(AutomationTarget::decode);
+        let target =
+            parameter_id.map(|id| AutomationTarget::decode_with_base(id, mixer_place_base));
         let destination =
             (raw.len() >= 16).then(|| u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]));
         Self {
@@ -591,8 +604,18 @@ pub struct InitControlEntry {
     pub raw_value: i32,
 }
 
-/// Parses 12-byte entries from `eid 216` (`InitControlValues`).
+/// Parses 12-byte entries from `eid 216` (`InitControlValues`) using the modern `0x7000` mixer place base.
 pub fn parse_init_controls(bytes: &[u8], max_records: usize) -> (Vec<InitControlEntry>, usize) {
+    parse_init_controls_with_base(bytes, max_records, MIXER_PLACE_BASE)
+}
+
+/// Parses 12-byte entries from `eid 216` (`InitControlValues`) using an explicit `mixer_place_base`
+/// (`0x2000` in FL `< 24.2`, `0x7000` in `24.2+`).
+pub fn parse_init_controls_with_base(
+    bytes: &[u8],
+    max_records: usize,
+    mixer_place_base: u32,
+) -> (Vec<InitControlEntry>, usize) {
     const REC: usize = 12;
     let total = bytes.len() / REC;
     let remainder = bytes.len() % REC;
@@ -612,7 +635,7 @@ pub fn parse_init_controls(bytes: &[u8], max_records: usize) -> (Vec<InitControl
         out.push(InitControlEntry {
             head,
             control_id,
-            target: AutomationTarget::decode(control_id),
+            target: AutomationTarget::decode_with_base(control_id, mixer_place_base),
             raw_value,
         });
     }

@@ -67,9 +67,20 @@ impl SampleReference {
         }
     }
 
+    /// Returns the leading `%...%` FL Studio path macro token, if `raw_path` begins with one
+    /// (for example `"%FLStudioFactoryData%"` or `"%ILSharedData%"`).
+    pub fn macro_token(&self) -> Option<&str> {
+        let rest = self.raw_path.strip_prefix('%')?;
+        let end = rest.find('%')?;
+        if end == 0 {
+            return None;
+        }
+        Some(&self.raw_path[..end + 2])
+    }
+
     /// Returns `true` if `raw_path` appears to be an absolute filesystem path (not a macro or relative path).
     pub fn is_absolute_host_path(&self) -> bool {
-        if self.macro_prefix.is_some() {
+        if self.macro_prefix.is_some() || self.macro_token().is_some() {
             return false;
         }
         let bytes = self.raw_path.as_bytes();
