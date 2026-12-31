@@ -118,10 +118,16 @@ impl FlVersion {
     }
 
     /// Returns `true` if mixer inserts emit `eid 201` + `eid 212` slot triplets without `eid 98`
-    /// (`MixerSlotIndex`), i.e., pre-FL 11 releases (`major < 11`).
+    /// (`MixerSlotIndex`), confirmed on FL Studio `10.0.x`, `11.1.0`, and `12.1.0` (`< 12.5`).
     #[inline]
     pub const fn uses_legacy_mixer_slots(&self) -> bool {
-        self.major < 11
+        self.major < 12 || (self.major == 12 && self.minor < 5)
+    }
+
+    /// Returns `true` if mixer inserts declare per-insert dynamic slot count via `eid 53` (`>= 26.2`).
+    #[inline]
+    pub const fn uses_dynamic_slot_count(&self) -> bool {
+        self.major > 26 || (self.major == 26 && self.minor >= 2)
     }
 }
 
@@ -399,10 +405,10 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
             lossless_roundtrip: SupportLevel::ValidatedRealFiles,
-            editing: SupportLevel::SyntheticTested,
+            editing: SupportLevel::ValidatedRealFiles,
             creation: SupportLevel::SyntheticTested,
-            fl_studio_acceptance: SupportLevel::Unknown,
-            notes: "ANSI strings; 32B playlist items; 47B playlist tracks; 105x5B mixer",
+            fl_studio_acceptance: SupportLevel::PartiallyInterpreted,
+            notes: "ANSI strings; 32B playlist items; 47B playlist tracks; 105x5B mixer without eid 98; eid 91 step events; edited 11.1 copy accepted by FL 26.2.3 (no native FL 11 binary)",
         },
         CompatibilityEntry {
             version_range: "12.0 - 12.5 (incl. 11.5 beta)",
@@ -410,10 +416,10 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
             container_and_events: SupportLevel::ValidatedRealFiles,
             semantic_model: SupportLevel::ValidatedRealFiles,
             lossless_roundtrip: SupportLevel::ValidatedRealFiles,
-            editing: SupportLevel::SyntheticTested,
+            editing: SupportLevel::ValidatedRealFiles,
             creation: SupportLevel::SyntheticTested,
-            fl_studio_acceptance: SupportLevel::Unknown,
-            notes: "UTF-16LE strings; 32B playlist items; 49B playlist tracks; 105x8B mixer",
+            fl_studio_acceptance: SupportLevel::PartiallyInterpreted,
+            notes: "UTF-16LE strings; 32B playlist items (16-bit track + 16-bit group); 49B playlist tracks; 105x8B mixer (12.0-12.1 omits eid 98; 12.5+ uses post-slot eid 98); edited 12.1 copy accepted by FL 26.2.3",
         },
         CompatibilityEntry {
             version_range: "20.0 - 20.9 (incl. 12.9 beta)",
@@ -473,13 +479,13 @@ pub const fn compatibility_matrix() -> &'static [CompatibilityEntry] {
         CompatibilityEntry {
             version_range: "2026.2",
             series: VersionSeries::Fl2026,
-            container_and_events: SupportLevel::SyntheticTested,
-            semantic_model: SupportLevel::PartiallyInterpreted,
-            lossless_roundtrip: SupportLevel::SyntheticTested,
-            editing: SupportLevel::SyntheticTested,
-            creation: SupportLevel::SyntheticTested,
-            fl_studio_acceptance: SupportLevel::Unknown,
-            notes: "25 dynamic mixer effect slots per insert (awaiting real 26.2 .flp verification in FL GUI)",
+            container_and_events: SupportLevel::ValidatedRealFiles,
+            semantic_model: SupportLevel::ValidatedRealFiles,
+            lossless_roundtrip: SupportLevel::ValidatedRealFiles,
+            editing: SupportLevel::ValidatedRealFiles,
+            creation: SupportLevel::ValidatedRealFiles,
+            fl_studio_acceptance: SupportLevel::ValidatedRealFiles,
+            notes: "Up to 25 dynamic mixer FX slots (eid 53 + post-slot eid 98); 12-slot project rendered & re-saved in real FL64.exe 26.2.3.5893",
         },
     ]
 }

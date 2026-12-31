@@ -1143,6 +1143,10 @@ fn patch_raw_events(project: &Project, baseline: &Project) -> Result<Vec<RawEven
         .version
         .as_ref()
         .is_some_and(FlVersion::uses_legacy_mixer_slots);
+    let uses_eid53 = project
+        .version
+        .as_ref()
+        .is_some_and(FlVersion::uses_dynamic_slot_count);
     let mut new_inserts = Vec::with_capacity(project.mixer.inserts.len());
     for (ii, ins) in project.mixer.inserts.iter().enumerate() {
         if let (Some(orig_ev), Some(base_ins)) =
@@ -1166,6 +1170,7 @@ fn patch_raw_events(project: &Project, baseline: &Project) -> Result<Vec<RawEven
                 &project.profile,
                 pre_12_8,
                 legacy_slots,
+                uses_eid53,
             )?);
         }
     }
@@ -2433,6 +2438,51 @@ fn legacy_slot_window_positions(insert_idx: usize, slot_idx: u16, plugin: &Plugi
     buf
 }
 
+fn insert_uses_post_slot_98(orig: &[RawEvent]) -> bool {
+    let mut seen_98 = false;
+    let mut has_any_98 = false;
+    let mut saw_201_before_98 = false;
+    let mut prev_98: Option<u16> = None;
+    let mut pending_201 = false;
+    for ev in orig {
+        if matches!(
+            ev.id,
+            235 | 165 | 166 | 49 | 154 | 147 | 42 | 204 | 149 | 95
+        ) {
+            break;
+        }
+        match ev.id {
+            98 => {
+                has_any_98 = true;
+                if pending_201 && !seen_98 {
+                    return true;
+                }
+                seen_98 = true;
+                pending_201 = false;
+                prev_98 = ev.payload.as_u32().map(|v| v as u16);
+            }
+            201 => {
+                if !seen_98 {
+                    saw_201_before_98 = true;
+                }
+                pending_201 = true;
+            }
+            212 if pending_201 => {
+                if let (Some(p98), Some(b)) = (prev_98, ev.payload.as_bytes()) {
+                    if b.len() >= 8 {
+                        let win_slot = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u16;
+                        if win_slot != p98 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    has_any_98 && saw_201_before_98
+}
+
 fn patch_mixer_insert_events(
     orig: &[RawEvent],
     ins: &MixerInsert,
@@ -2447,8 +2497,45 @@ fn patch_mixer_insert_events(
     let mut footer_part = Vec::new();
     let mut slot_groups: BTreeMap<u16, Vec<RawEvent>> = BTreeMap::new();
     let uses_eid_98 = orig.iter().any(|e| e.id == 98);
+    let post_slot_98 = uses_eid_98 && insert_uses_post_slot_98(orig);
 
-    if uses_eid_98 {
+    if post_slot_98 {
+        let mut cur_slot_evs: Vec<RawEvent> = Vec::new();
+        let mut seen_first_slot = false;
+        let mut in_footer = false;
+        for ev in orig {
+            if !in_footer
+                && matches!(
+                    ev.id,
+                    235 | 165 | 166 | 49 | 154 | 147 | 42 | 204 | 149 | 95
+                )
+            {
+                in_footer = true;
+            }
+            if in_footer {
+                footer_part.push(ev.clone());
+            } else if !seen_first_slot && matches!(ev.id, 236 | 53) {
+                header_part.push(ev.clone());
+            } else {
+                seen_first_slot = true;
+                cur_slot_evs.push(ev.clone());
+                if ev.id == 98 {
+                    let s_idx = ev.payload.as_u32().unwrap_or(0) as u16;
+                    slot_groups.insert(s_idx, std::mem::take(&mut cur_slot_evs));
+                }
+            }
+        }
+        if !cur_slot_evs.is_empty() {
+            let s_idx = cur_slot_evs
+                .iter()
+                .find(|e| e.id == 212)
+                .and_then(|e| e.payload.as_bytes())
+                .filter(|b| b.len() >= 8)
+                .map(|b| u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u16)
+                .unwrap_or(slot_groups.len() as u16);
+            slot_groups.insert(s_idx, cur_slot_evs);
+        }
+    } else if uses_eid_98 {
         let mut cur_slot: Option<u16> = None;
         for ev in orig {
             if ev.id == 98 {
@@ -2511,7 +2598,14 @@ fn patch_mixer_insert_events(
         flush_run(&mut cur_run, &mut slot_groups, &mut next_fallback);
     }
 
-    // Patch insert params (`eid 236`) in header_part.
+    // Patch insert params (`eid 236`) and dynamic slot count (`eid 53`) in header_part.
+    let needed_slots = ins
+        .slots
+        .iter()
+        .map(|s| usize::from(s.index) + 1)
+        .max()
+        .unwrap_or(0)
+        .min(profile.max_mixer_slots);
     for ev in &mut header_part {
         if ev.id == 236
             && (ins.raw_params != base.raw_params
@@ -2523,6 +2617,11 @@ fn patch_mixer_insert_events(
                 ev,
                 encode_mixer_insert_params(ins, profile.mixer_params_bytes, pre_12_8),
             );
+        } else if ev.id == 53 {
+            let cur = ev.payload.as_u32().unwrap_or(10) as usize;
+            if needed_slots > cur {
+                ev.payload = EventPayload::Byte(needed_slots as u8);
+            }
         }
     }
 
@@ -2686,22 +2785,33 @@ fn patch_mixer_insert_events(
                         _ => {}
                     }
                 }
+                let mut ins_pos = if post_slot_98 {
+                    s_evs
+                        .iter()
+                        .rposition(|e| e.id == 98)
+                        .unwrap_or(s_evs.len())
+                } else {
+                    s_evs.len()
+                };
+                if !seen_p_name && !slot.plugin.name.is_empty() {
+                    s_evs.insert(ins_pos, ev_text(201, &slot.plugin.name, enc));
+                    ins_pos += 1;
+                }
+                if !seen_p_data {
+                    if let Some(ref state) = slot.plugin.state {
+                        s_evs.insert(ins_pos, ev_bytes(213, state.to_vec()));
+                        ins_pos += 1;
+                    }
+                }
                 if !seen_s_name {
                     if let Some(ref n) = slot.name {
-                        s_evs.push(ev_text(203, n, enc));
+                        s_evs.insert(ins_pos, ev_text(203, n, enc));
+                        ins_pos += 1;
                     }
                 }
                 if !seen_s_color {
                     if let Some(c) = slot.color {
-                        s_evs.push(ev_dword(128, c.raw));
-                    }
-                }
-                if !seen_p_name && !slot.plugin.name.is_empty() {
-                    s_evs.push(ev_text(201, &slot.plugin.name, enc));
-                }
-                if !seen_p_data {
-                    if let Some(ref state) = slot.plugin.state {
-                        s_evs.push(ev_bytes(213, state.to_vec()));
+                        s_evs.insert(ins_pos, ev_dword(128, c.raw));
                     }
                 }
                 patched_slots.extend(s_evs);
@@ -2715,6 +2825,9 @@ fn patch_mixer_insert_events(
             {
                 push_mixer_slot_events(&mut patched_slots, ins.index, slot, enc, true);
             }
+        } else if post_slot_98 {
+            push_mixer_slot_events(&mut patched_slots, ins.index, slot, enc, true);
+            patched_slots.push(ev_word(98, slot.index));
         } else {
             patched_slots.push(ev_word(98, slot.index));
             push_mixer_slot_events(&mut patched_slots, ins.index, slot, enc, false);
@@ -3126,6 +3239,7 @@ fn build_mixer_insert_events(
     profile: &FormatProfile,
     pre_12_8: bool,
     legacy_slots: bool,
+    uses_eid53: bool,
 ) -> Result<Vec<RawEvent>> {
     let enc = profile.string_encoding;
     let mut evs = Vec::new();
@@ -3157,12 +3271,22 @@ fn build_mixer_insert_events(
                 .max()
                 .unwrap_or(0),
         );
+        if uses_eid53 {
+            evs.push(ev_byte(53, slot_count as u8));
+        }
         let slot_map: HashMap<u16, &_> = ins.slots.iter().map(|s| (s.index, s)).collect();
         for si in 0..slot_count as u16 {
-            evs.push(ev_word(98, si));
             if let Some(slot) = slot_map.get(&si) {
-                push_mixer_slot_events(&mut evs, ins.index, slot, enc, false);
+                if !slot.plugin.name.is_empty()
+                    || slot.plugin.state.is_some()
+                    || slot.name.is_some()
+                    || slot.color.is_some()
+                    || slot.icon.is_some()
+                {
+                    push_mixer_slot_events(&mut evs, ins.index, slot, enc, true);
+                }
             }
+            evs.push(ev_word(98, si));
         }
     }
     if !ins.routed_to.is_empty()
@@ -3356,12 +3480,17 @@ fn build_canonical_events(project: &Project) -> Result<Vec<RawEvent>> {
         .version
         .as_ref()
         .is_some_and(FlVersion::uses_legacy_mixer_slots);
+    let uses_eid53 = project
+        .version
+        .as_ref()
+        .is_some_and(FlVersion::uses_dynamic_slot_count);
     for ins in &project.mixer.inserts {
         evs.extend(build_mixer_insert_events(
             ins,
             profile,
             pre_12_8,
             legacy_slots,
+            uses_eid53,
         )?);
     }
 

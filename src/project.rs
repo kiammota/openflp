@@ -967,6 +967,8 @@ struct SemanticInterpreter {
     pending_cut_groups: Option<u32>,
     next_mixer_insert: usize,
     saw_mixer_slot_index: bool,
+    mixer_post_slot_98: bool,
+    pending_mixer_slot: Option<usize>,
 }
 
 impl SemanticInterpreter {
@@ -1009,6 +1011,8 @@ impl SemanticInterpreter {
             pending_cut_groups: None,
             next_mixer_insert: 0,
             saw_mixer_slot_index: false,
+            mixer_post_slot_98: false,
+            pending_mixer_slot: None,
         }
     }
 
@@ -1127,6 +1131,7 @@ impl SemanticInterpreter {
     }
 
     pub(crate) fn interpret_slice(&mut self, raw_events: &[RawEvent]) {
+        self.mixer_post_slot_98 = detect_mixer_eid98_post_slot(raw_events);
         for ev in raw_events {
             self.process_event(ev);
         }
@@ -1244,6 +1249,7 @@ impl SemanticInterpreter {
                 }
                 self.pending_plugin_name = None;
                 self.saw_mixer_slot_index = false;
+                self.pending_mixer_slot = None;
                 self.section = ActiveSection::MixerInsert {
                     insert_idx,
                     slot_idx: None,
@@ -1257,26 +1263,42 @@ impl SemanticInterpreter {
                     _ => self.ensure_mixer_insert(self.next_mixer_insert.saturating_sub(1)),
                 };
                 let ins = &mut self.mixer.inserts[insert_idx];
-                let slot_vec_idx = if let Some(s) = ins.slots.get(usize::from(slot_num)) {
-                    if s.index == slot_num {
-                        usize::from(slot_num)
+                if self.mixer_post_slot_98 {
+                    if let Some(vec_idx) = self.pending_mixer_slot.take() {
+                        if let Some(slot) = ins.slots.get_mut(vec_idx) {
+                            slot.index = slot_num;
+                        }
+                    } else if !ins.slots.iter().any(|s| s.index == slot_num) {
+                        ins.slots.push(MixerSlot::new(slot_num));
+                    }
+                    self.pending_plugin_name = None;
+                    self.section = ActiveSection::MixerInsert {
+                        insert_idx,
+                        slot_idx: None,
+                    };
+                } else {
+                    let slot_vec_idx = if let Some(s) = ins.slots.get(usize::from(slot_num)) {
+                        if s.index == slot_num {
+                            usize::from(slot_num)
+                        } else if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num)
+                        {
+                            pos
+                        } else {
+                            ins.slots.push(MixerSlot::new(slot_num));
+                            ins.slots.len() - 1
+                        }
                     } else if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num) {
                         pos
                     } else {
                         ins.slots.push(MixerSlot::new(slot_num));
                         ins.slots.len() - 1
-                    }
-                } else if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num) {
-                    pos
-                } else {
-                    ins.slots.push(MixerSlot::new(slot_num));
-                    ins.slots.len() - 1
-                };
-                self.pending_plugin_name = None;
-                self.section = ActiveSection::MixerInsert {
-                    insert_idx,
-                    slot_idx: Some(slot_vec_idx),
-                };
+                    };
+                    self.pending_plugin_name = None;
+                    self.section = ActiveSection::MixerInsert {
+                        insert_idx,
+                        slot_idx: Some(slot_vec_idx),
+                    };
+                }
             }
             KnownEvent::MixerRouting => {
                 let insert_idx = match self.section {
@@ -1520,7 +1542,7 @@ impl SemanticInterpreter {
                         ActiveSection::MixerInsert {
                             insert_idx,
                             slot_idx: Some(si),
-                        } if self.saw_mixer_slot_index => {
+                        } if !self.mixer_post_slot_98 && self.saw_mixer_slot_index => {
                             if let Some(slot) = self
                                 .mixer
                                 .inserts
@@ -1531,14 +1553,17 @@ impl SemanticInterpreter {
                             }
                         }
                         ActiveSection::MixerInsert { insert_idx, .. } => {
-                            // Pre-FL 11 projects do not emit `eid 98` (MixerSlotIndex); each
-                            // `PluginName` (`eid 201`) inside a MixerInsert starts the next
-                            // populated effect slot, with its slot index confirmed by `eid 212`.
+                            // Both pre-FL 12.5 (`eid 98` absent) and modern FL 12.5–26.2 (`eid 98`
+                            // closing each slot) start each populated effect slot at `PluginName`
+                            // (`eid 201`), with slot index confirmed by `eid 212` / `eid 98`.
                             let ins = &mut self.mixer.inserts[insert_idx];
                             let new_vec_idx = ins.slots.len();
                             let mut slot = MixerSlot::new(new_vec_idx as u16);
                             slot.plugin.set_name_in_place(name);
                             ins.slots.push(slot);
+                            if self.mixer_post_slot_98 {
+                                self.pending_mixer_slot = Some(new_vec_idx);
+                            }
                             self.section = ActiveSection::MixerInsert {
                                 insert_idx,
                                 slot_idx: Some(new_vec_idx),
@@ -1613,7 +1638,9 @@ impl SemanticInterpreter {
                                 .get_mut(insert_idx)
                                 .and_then(|ins| ins.slots.get_mut(si))
                             {
-                                if !self.saw_mixer_slot_index && b.len() >= 8 {
+                                if (self.mixer_post_slot_98 || !self.saw_mixer_slot_index)
+                                    && b.len() >= 8
+                                {
                                     let win_insert =
                                         u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
                                     let win_slot = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
@@ -2524,8 +2551,59 @@ impl SemanticInterpreter {
             | KnownEvent::WindowLayoutId
             | KnownEvent::ChannelSampleRange
             | KnownEvent::ProjectHeaderFlag
+            | KnownEvent::MixerInsertSlotCount
+            | KnownEvent::PatternStep
             | KnownEvent::Event172Extended
             | KnownEvent::FileEnd => {}
         }
     }
+}
+
+fn detect_mixer_eid98_post_slot(events: &[RawEvent]) -> bool {
+    let mut in_insert = false;
+    let mut seen_98 = false;
+    let mut has_any_98 = false;
+    let mut saw_201_before_98 = false;
+    let mut prev_98: Option<u16> = None;
+    let mut pending_201 = false;
+    for ev in events {
+        match ev.id {
+            236 => {
+                in_insert = true;
+                seen_98 = false;
+                prev_98 = None;
+                pending_201 = false;
+            }
+            98 if in_insert => {
+                has_any_98 = true;
+                if pending_201 && !seen_98 {
+                    return true;
+                }
+                seen_98 = true;
+                pending_201 = false;
+                prev_98 = ev.payload.as_u32().map(|v| v as u16);
+            }
+            201 if in_insert => {
+                if !seen_98 {
+                    saw_201_before_98 = true;
+                }
+                pending_201 = true;
+            }
+            212 if in_insert && pending_201 => {
+                if let (Some(p98), Some(b)) = (prev_98, ev.payload.as_bytes()) {
+                    if b.len() >= 8 {
+                        let win_slot = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u16;
+                        if win_slot != p98 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            235 | 165 | 166 | 49 | 154 | 147 | 42 | 204 | 149 | 95 => {
+                in_insert = false;
+            }
+            _ => {}
+        }
+    }
+    has_any_98 && saw_201_before_98
 }

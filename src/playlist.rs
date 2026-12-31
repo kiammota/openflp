@@ -543,7 +543,13 @@ impl PlaylistItem {
                         reason: "playlist track index out of valid range for version".to_string(),
                     });
                 }
-                (default_playlist_tracks - t as usize) as i32
+                let lo = (default_playlist_tracks - t as usize) as u32;
+                let hi = if self.raw_track_index >= 0 {
+                    (self.raw_track_index as u32) & 0xFFFF_0000
+                } else {
+                    0
+                };
+                (hi | (lo & 0xFFFF)) as i32
             }
             None => self.raw_track_index,
         };
@@ -676,12 +682,12 @@ fn parse_items_stride<const STRIDE: usize, const HAS_V60: bool, const HAS_V80: b
         } else {
             PlaylistClipKind::Channel(raw_item_id)
         };
-        let track_index =
-            if raw_track_index >= 0 && (raw_track_index as usize) < default_playlist_tracks {
-                Some((default_playlist_tracks - raw_track_index as usize) as u32)
-            } else {
-                None
-            };
+        let raw_lo = (raw_track_index as u32 & 0xFFFF) as usize;
+        let track_index = if raw_track_index >= 0 && raw_lo < default_playlist_tracks {
+            Some((default_playlist_tracks - raw_lo) as u32)
+        } else {
+            None
+        };
 
         let (
             unique_id,
@@ -845,9 +851,9 @@ impl PlaylistView {
         } else {
             0
         };
-        let zoom_x = (raw.len() >= 24).then(|| {
+        let zoom_x = (raw.len() >= 20).then(|| {
             f64::from_le_bytes([
-                raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+                raw[12], raw[13], raw[14], raw[15], raw[16], raw[17], raw[18], raw[19],
             ])
         });
         Self {

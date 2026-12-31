@@ -78,6 +78,8 @@ pub enum KnownEvent {
     ChannelResonance = 50,
     /// `51` — Channel filter cutoff (legacy byte) / end of channel block.
     ChannelCutoff = 51,
+    /// `53` — Number of dynamic mixer effect slots on the current insert (`FL 26.2+`, typically `10..=25`).
+    MixerInsertSlotCount = 53,
 
     // 64..127 (2-byte)
     /// `64` — Begins a new Channel Rack entry with its 16-bit index.
@@ -112,6 +114,8 @@ pub enum KnownEvent {
     ChannelResonanceWord = 86,
     /// `89` — Channel time shift (`0..=1024`).
     ChannelTimeShift = 89,
+    /// `91` — Legacy FL 10/11 Step Sequencer active step (`(channel_u8 << 8) | step_u8`, step = `PPQ/4`).
+    PatternStep = 91,
     /// `94` — Layer child channel index.
     ChannelLayerChild = 94,
     /// `95` — Mixer insert icon index.
@@ -320,6 +324,7 @@ impl KnownEvent {
             49 => Some(Self::MixerInsertRouteToMaster),
             50 => Some(Self::ChannelResonance),
             51 => Some(Self::ChannelCutoff),
+            53 => Some(Self::MixerInsertSlotCount),
             64 => Some(Self::NewChannel),
             65 => Some(Self::NewPattern),
             66 => Some(Self::TempoLegacy),
@@ -336,6 +341,7 @@ impl KnownEvent {
             85 => Some(Self::ChannelCutoffWord),
             86 => Some(Self::ChannelResonanceWord),
             89 => Some(Self::ChannelTimeShift),
+            91 => Some(Self::PatternStep),
             94 => Some(Self::ChannelLayerChild),
             95 => Some(Self::MixerInsertIcon),
             97 => Some(Self::ChannelShift),
