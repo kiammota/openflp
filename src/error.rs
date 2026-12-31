@@ -74,6 +74,29 @@ pub enum OpenFlpError {
         /// Context message.
         context: &'static str,
     },
+    /// Serialization exceeded a configured write limit or 32-bit chunk bound.
+    WriteLimitExceeded {
+        /// Name of the exceeded write limit.
+        limit: &'static str,
+        /// Attempted size or count.
+        actual: usize,
+        /// Maximum permitted value.
+        max: usize,
+    },
+    /// Caller supplied an out-of-range or invalid value when editing/creating a project.
+    InvalidWriteValue {
+        /// Field or model entity name.
+        field: &'static str,
+        /// Detailed validation reason.
+        reason: String,
+    },
+    /// Requested mutation or creation cannot be represented safely in the target format version.
+    UnsupportedWrite {
+        /// Feature or field that cannot be serialized safely.
+        feature: &'static str,
+        /// Explanation of why serialization was refused.
+        reason: String,
+    },
 }
 
 impl fmt::Display for OpenFlpError {
@@ -132,6 +155,16 @@ impl fmt::Display for OpenFlpError {
                 f,
                 "event stream misaligned at offset {offset:#x} (event {event_id:#04x}): {context}"
             ),
+            Self::WriteLimitExceeded { limit, actual, max } => write!(
+                f,
+                "write safety limit '{limit}' exceeded: {actual} > {max}"
+            ),
+            Self::InvalidWriteValue { field, reason } => {
+                write!(f, "invalid value for '{field}': {reason}")
+            }
+            Self::UnsupportedWrite { feature, reason } => {
+                write!(f, "unsupported write for '{feature}': {reason}")
+            }
         }
     }
 }

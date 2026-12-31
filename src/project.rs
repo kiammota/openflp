@@ -6,23 +6,25 @@ use std::sync::Arc;
 
 use crate::automation::{
     parse_automation_data, parse_automation_lfo, parse_init_controls, AutomationClip,
-    AutomationLink, InitControlEntry, LinkKind, RemoteControllerLink,
+    AutomationLink, AutomationPoint, AutomationTarget, InitControlEntry, LinkKind,
+    RemoteControllerLink,
 };
 use crate::channels::{
     Channel, ChannelAdjust, ChannelEcho, ChannelEnvelope, ChannelParams, ChannelPolyphony,
     ChannelTracking, ChannelType, RgbColor,
 };
-use crate::container::{FlHeader, FlpContainer, ParseLimits};
+use crate::container::{FlHeader, FlpContainer, ParseLimits, STANDARD_HEADER_LEN};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext, Severity};
-use crate::error::Result;
+use crate::error::{OpenFlpError, Result};
 use crate::events::{parse_event_stream, KnownEvent, RawEvent};
 use crate::mixer::{
     apply_mixer_param_records, parse_mixer_latency, parse_mixer_param_flags,
     parse_mixer_param_records, parse_routing_targets, Mixer, MixerInsert, MixerSlot,
 };
-use crate::patterns::{parse_pattern_controllers, parse_pattern_notes, Pattern};
+use crate::patterns::{parse_pattern_controllers, parse_pattern_notes, Note, Pattern};
 use crate::playlist::{
-    parse_playlist_items, Arrangement, PlaylistTrack, PlaylistView, TimeMarker, TimeMarkerAction,
+    parse_playlist_items, Arrangement, PlaylistItem, PlaylistTrack, PlaylistView, TimeMarker,
+    TimeMarkerAction,
 };
 use crate::plugins::PluginState;
 use crate::reader::{decode_ansi_string, decode_flp_string, StringEncoding};
@@ -30,6 +32,7 @@ use crate::samples::SampleReference;
 use crate::versions::{
     compatibility_matrix, CompatibilityEntry, FlVersion, FormatProfile, VersionSeries,
 };
+use crate::writer::{serialize_project, write_bytes_to_path, WriteOptions};
 
 /// Options controlling parsing limits and diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -198,6 +201,9 @@ pub struct Project {
     pub unknown_events: Vec<UnknownEvent>,
     /// Compatibility warnings and notices collected during parsing.
     pub diagnostics: Vec<Diagnostic>,
+    /// Verbatim trailing bytes present after the `FLdt` chunk, if any.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub trailing_bytes: Arc<[u8]>,
 }
 
 impl Project {
@@ -298,7 +304,332 @@ impl Project {
             options.limits,
             diagnostics,
         );
-        Ok(interpreter.interpret(stream.events))
+        let trailing: Arc<[u8]> = Arc::from(container.trailing_bytes);
+        Ok(interpreter.interpret(stream.events, trailing))
+    }
+
+    /// Creates a new empty FL Studio project targeting the latest profiled format (FL Studio 2026).
+    pub fn new() -> Self {
+        let ver = FlVersion::for_series(VersionSeries::Fl2026)
+            .expect("canonical FL 2026 version must parse");
+        Self::new_for_version(ver)
+    }
+
+    /// Creates a new empty FL Studio project for a specific [`VersionSeries`].
+    pub fn new_for_series(series: VersionSeries) -> Result<Self> {
+        let ver = FlVersion::for_series(series).ok_or_else(|| OpenFlpError::UnsupportedWrite {
+            feature: "Project::new_for_series",
+            reason: "LegacyPre10 / PostKnown / Unknown series requires an explicit FlVersion"
+                .to_string(),
+        })?;
+        Ok(Self::new_for_version(ver))
+    }
+
+    /// Creates a new empty FL Studio project configured for `version`.
+    pub fn new_for_version(version: FlVersion) -> Self {
+        let profile = FormatProfile::for_version(Some(&version));
+        let insert_count = match profile.mixer_routing_layout {
+            crate::versions::MixerRoutingLayout::Fixed105 => 105,
+            crate::versions::MixerRoutingLayout::Fixed127 => 127,
+            crate::versions::MixerRoutingLayout::DynamicTrimmed => 126,
+        };
+        let mut inserts = Vec::with_capacity(insert_count);
+        for idx in 0..insert_count {
+            let mut ins = MixerInsert::new(idx);
+            ins.param_flags = Some(if idx + 1 == insert_count && insert_count == 126 {
+                0x0C
+            } else {
+                0x4C
+            });
+            ins.volume = Some(1.0);
+            ins.volume_raw = Some(12800);
+            ins.pan = Some(0.0);
+            ins.pan_raw = Some(0);
+            if idx > 0 && !(idx + 1 == insert_count && insert_count == 126) {
+                ins.routed_to = vec![0];
+            }
+            inserts.push(ins);
+        }
+
+        let mut arr = Arrangement::new(0);
+        arr.name = "Arrangement".to_string();
+
+        let raw_version = version.raw.clone();
+        Self {
+            header: FlHeader {
+                chunk_size: STANDARD_HEADER_LEN as u32,
+                format: 0,
+                channel_count: 0,
+                ppq: 96,
+                extra_bytes: Vec::new(),
+            },
+            version: Some(version),
+            raw_version_string: Some(raw_version),
+            profile,
+            info: ProjectInfo {
+                tempo_bpm: 140.0,
+                time_signature: TimeSignature::default(),
+                bar_as_signature: Some(true),
+                current_pattern: Some(1),
+                current_arrangement: Some(0),
+                groups: vec!["Unsorted".to_string()],
+                panning_law: Some(0),
+                auto_crossfades: Some(true),
+                play_truncated_notes: Some(true),
+                master_volume_raw: Some(12800),
+                ..ProjectInfo::default()
+            },
+            channels: Vec::new(),
+            patterns: Vec::new(),
+            arrangements: vec![arr],
+            markers: Vec::new(),
+            mixer: Mixer {
+                declared_insert_count: Some(insert_count as u16),
+                current_insert: Some(0),
+                inserts,
+                raw_param_records: Vec::new(),
+            },
+            automations: Vec::new(),
+            automation_links: Vec::new(),
+            remote_links: Vec::new(),
+            init_controls: Vec::new(),
+            raw_events: Vec::new(),
+            unknown_events: Vec::new(),
+            diagnostics: Vec::new(),
+            trailing_bytes: Arc::from(Vec::new()),
+        }
+    }
+
+    /// Sets project tempo in BPM (must be positive and finite).
+    pub fn set_tempo_bpm(&mut self, tempo_bpm: f64) -> Result<()> {
+        if !tempo_bpm.is_finite() || tempo_bpm <= 0.0 {
+            return Err(OpenFlpError::InvalidWriteValue {
+                field: "info.tempo_bpm",
+                reason: "tempo_bpm must be positive and finite".to_string(),
+            });
+        }
+        self.info.tempo_bpm = tempo_bpm;
+        Ok(())
+    }
+
+    /// Sets the `FLhd` PPQ timebase (must be non-zero).
+    pub fn set_ppq(&mut self, ppq: u16) -> Result<()> {
+        if ppq == 0 {
+            return Err(OpenFlpError::InvalidWriteValue {
+                field: "header.ppq",
+                reason: "PPQ timebase cannot be zero".to_string(),
+            });
+        }
+        self.header.ppq = ppq;
+        Ok(())
+    }
+
+    /// Appends a new Sampler channel (with optional sample path) and returns its 0-based channel index.
+    pub fn add_sampler_channel(
+        &mut self,
+        name: impl Into<String>,
+        sample_path: Option<String>,
+    ) -> u16 {
+        let index = self.channels.len() as u16;
+        let mut ch = Channel::new_sampler(index, name);
+        if let Some(path) = sample_path {
+            ch.set_sample_path(path);
+        }
+        self.channels.push(ch);
+        self.header.channel_count = self.channels.len() as u16;
+        index
+    }
+
+    /// Appends a new Automation Clip channel + envelope curve and returns its 0-based channel index.
+    pub fn add_automation_clip(
+        &mut self,
+        name: impl Into<String>,
+        points: Vec<AutomationPoint>,
+    ) -> u16 {
+        let index = self.channels.len() as u16;
+        let name_str = name.into();
+        let ch = Channel::new_automation(index, name_str.clone());
+        self.channels.push(ch);
+        self.header.channel_count = self.channels.len() as u16;
+
+        let mut clip = AutomationClip::new(index, points);
+        clip.name = name_str;
+        self.automations.push(clip);
+        index
+    }
+
+    /// Links an existing Automation Clip channel (`channel_index`) to a target parameter.
+    pub fn link_automation(
+        &mut self,
+        channel_index: u16,
+        target: AutomationTarget,
+        formula: Option<String>,
+    ) -> Result<()> {
+        let link = AutomationLink::new_clip_link(
+            channel_index,
+            target,
+            self.profile.mixer_place_base,
+            formula,
+        );
+        if let Some(clip) = self
+            .automations
+            .iter_mut()
+            .find(|a| a.channel_index == channel_index)
+        {
+            clip.raw_targets.push(link.raw_target);
+            clip.targets.push(link.target);
+            self.automation_links.push(link);
+            Ok(())
+        } else {
+            Err(OpenFlpError::InvalidWriteValue {
+                field: "channel_index",
+                reason: "no AutomationClip belongs to that channel index".to_string(),
+            })
+        }
+    }
+
+    /// Appends a new empty Pattern with the next 1-based pattern index and returns its index.
+    pub fn add_pattern(&mut self, name: impl Into<String>) -> u16 {
+        let next_index = self
+            .patterns
+            .iter()
+            .map(|p| p.index)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut pat = Pattern::new(next_index);
+        pat.name = name.into();
+        self.patterns.push(pat);
+        next_index
+    }
+
+    /// Appends a [`Note`] to the pattern identified by `pattern_index`.
+    pub fn add_note(&mut self, pattern_index: u16, note: Note) -> Result<()> {
+        if let Some(pat) = self.patterns.iter_mut().find(|p| p.index == pattern_index) {
+            pat.notes.push(note);
+            Ok(())
+        } else {
+            Err(OpenFlpError::InvalidWriteValue {
+                field: "pattern_index",
+                reason: "pattern index not found".to_string(),
+            })
+        }
+    }
+
+    /// Places a Pattern clip onto `arrangement_index` at `position` ticks for `length` ticks on 1-based `track_index`.
+    pub fn add_playlist_pattern_clip(
+        &mut self,
+        arrangement_index: usize,
+        pattern_index: u16,
+        position: i32,
+        length: u32,
+        track_index: u32,
+    ) -> Result<()> {
+        let arr = self.arrangements.get_mut(arrangement_index).ok_or(
+            OpenFlpError::InvalidWriteValue {
+                field: "arrangement_index",
+                reason: "arrangement index out of bounds".to_string(),
+            },
+        )?;
+        arr.items.push(PlaylistItem::new_pattern(
+            pattern_index,
+            position,
+            length,
+            track_index,
+            self.profile.default_playlist_tracks,
+        ));
+        Ok(())
+    }
+
+    /// Places a Channel (Audio or Automation) clip onto `arrangement_index`.
+    pub fn add_playlist_channel_clip(
+        &mut self,
+        arrangement_index: usize,
+        channel_index: u16,
+        position: i32,
+        length: u32,
+        track_index: u32,
+    ) -> Result<()> {
+        let arr = self.arrangements.get_mut(arrangement_index).ok_or(
+            OpenFlpError::InvalidWriteValue {
+                field: "arrangement_index",
+                reason: "arrangement index out of bounds".to_string(),
+            },
+        )?;
+        arr.items.push(PlaylistItem::new_channel(
+            channel_index,
+            position,
+            length,
+            track_index,
+            self.profile.default_playlist_tracks,
+        ));
+        Ok(())
+    }
+
+    /// Re-interprets `self.raw_events` lazily for baseline comparison during write patching.
+    pub(crate) fn interpret_baseline(&self) -> Project {
+        let mut interpreter = SemanticInterpreter::new(
+            self.header.clone(),
+            self.version.clone(),
+            self.raw_version_string.clone(),
+            self.profile,
+            ParseLimits::default(),
+            Vec::new(),
+        );
+        interpreter.interpret_slice(&self.raw_events);
+        Project {
+            header: interpreter.header,
+            version: interpreter.version,
+            raw_version_string: interpreter.raw_version_string,
+            profile: interpreter.profile,
+            info: interpreter.info,
+            channels: interpreter.channels,
+            patterns: interpreter.patterns,
+            arrangements: interpreter.arrangements,
+            markers: interpreter.markers,
+            mixer: interpreter.mixer,
+            automations: interpreter.automations,
+            automation_links: interpreter.automation_links,
+            remote_links: interpreter.remote_links,
+            init_controls: interpreter.init_controls,
+            raw_events: Vec::new(),
+            unknown_events: interpreter.unknown_events,
+            diagnostics: interpreter.diagnostics,
+            trailing_bytes: Arc::clone(&self.trailing_bytes),
+        }
+    }
+
+    /// Serializes the project to `.flp` bytes in memory using default [`WriteOptions`].
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.to_bytes_with_options(&WriteOptions::default())
+    }
+
+    /// Serializes the project to `.flp` bytes in memory with custom [`WriteOptions`].
+    pub fn to_bytes_with_options(&self, options: &WriteOptions) -> Result<Vec<u8>> {
+        serialize_project(self, options)
+    }
+
+    /// Serializes and writes the project to any `std::io::Write` sink.
+    pub fn write_to<W: std::io::Write>(&self, mut sink: W) -> Result<()> {
+        let bytes = self.to_bytes()?;
+        sink.write_all(&bytes)?;
+        sink.flush()?;
+        Ok(())
+    }
+
+    /// Serializes and saves the project to a new `.flp` file (refusing to overwrite an existing file).
+    pub fn write_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
+        self.write_file_with_options(path, &WriteOptions::default())
+    }
+
+    /// Serializes and writes the project to `path` honoring [`WriteOptions`] (including `allow_overwrite`).
+    pub fn write_file_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: &WriteOptions,
+    ) -> Result<()> {
+        let bytes = self.to_bytes_with_options(options)?;
+        write_bytes_to_path(path.as_ref(), &bytes, options.allow_overwrite)
     }
 
     /// Returns the project tempo in BPM.
@@ -381,6 +712,12 @@ impl Project {
     #[inline]
     pub fn raw_events(&self) -> &[RawEvent] {
         &self.raw_events
+    }
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -591,8 +928,8 @@ impl SemanticInterpreter {
         }
     }
 
-    fn interpret(mut self, raw_events: Vec<RawEvent>) -> Project {
-        for ev in &raw_events {
+    pub(crate) fn interpret_slice(&mut self, raw_events: &[RawEvent]) {
+        for ev in raw_events {
             self.process_event(ev);
         }
         self.flush_pending_marker(String::new());
@@ -610,6 +947,10 @@ impl SemanticInterpreter {
                 }
             }
         }
+    }
+
+    fn interpret(mut self, raw_events: Vec<RawEvent>, trailing_bytes: Arc<[u8]>) -> Project {
+        self.interpret_slice(&raw_events);
 
         Project {
             header: self.header,
@@ -629,6 +970,7 @@ impl SemanticInterpreter {
             raw_events,
             unknown_events: self.unknown_events,
             diagnostics: self.diagnostics,
+            trailing_bytes,
         }
     }
 

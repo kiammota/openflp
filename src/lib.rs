@@ -1,23 +1,31 @@
-//! Independent, MIT-licensed Rust parser and structural interpreter for FL Studio (`.flp`) projects.
+//! Independent, MIT-licensed Rust library for reading, inspecting, editing, and creating FL Studio (`.flp`) projects.
 //!
-//! `openflp` separates parsing into explicit layers:
+//! `openflp` separates reading and serialization into explicit layers:
 //! 1. [`container`] — `FLhd` / `FLdt` chunk framing and configurable [`ParseLimits`].
 //! 2. [`reader`] — bounds-checked binary primitives, LEB128 varints, and ANSI/UTF-16LE string decoding.
 //! 3. [`events`] — lossless ordered raw event stream preserving offsets and unknown payloads.
 //! 4. [`versions`] — FL Studio version detection (FL 10 through FL 2026.2), format profiles, and compatibility matrix.
 //! 5. Semantic modules ([`project`], [`channels`], [`patterns`], [`playlist`], [`mixer`], [`automation`], [`plugins`], [`samples`]).
-//! 6. [`diagnostics`] — structured compatibility warnings and post-known version notices.
+//! 6. [`writer`] — lossless byte-for-byte round-trip serializer, non-destructive semantic patcher, project builder, and [`WriteOptions`].
+//! 7. [`diagnostics`] — structured compatibility warnings and post-known version notices.
 //!
 //! # Quick Start
 //!
 //! ```no_run
+//! use openflp::patterns::Note;
 //! use openflp::Project;
 //!
-//! let project = Project::open("song.flp")?;
+//! let mut project = Project::open("song.flp")?;
 //! println!("Tempo: {} BPM", project.tempo());
-//! for channel in project.channels() {
-//!     println!("Channel {}: {}", channel.index, channel.name());
-//! }
+//! project.set_tempo_bpm(134.0)?;
+//! project.write_file("song_edited.flp")?;
+//!
+//! let mut fresh = Project::new();
+//! let ch = fresh.add_sampler_channel("Kick", None);
+//! let pat = fresh.add_pattern("Beat");
+//! fresh.add_note(pat, Note::new(ch, 60, 0, 48))?;
+//! fresh.add_playlist_pattern_clip(0, pat, 0, 192, 1)?;
+//! fresh.write_file("created.flp")?;
 //! # Ok::<(), openflp::OpenFlpError>(())
 //! ```
 
@@ -38,6 +46,7 @@ pub mod project;
 pub mod reader;
 pub mod samples;
 pub mod versions;
+pub mod writer;
 
 pub use automation::{
     AutomationClip, AutomationCurveMode, AutomationLfo, AutomationLink, AutomationPoint,
@@ -70,3 +79,4 @@ pub use versions::{
     compatibility_matrix, CompatibilityEntry, FlVersion, FormatProfile, MixerRoutingLayout,
     PlaylistItemLayout, SupportLevel, VersionSeries, MAX_KNOWN_VERSION,
 };
+pub use writer::WriteOptions;

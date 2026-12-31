@@ -151,7 +151,15 @@ impl<'a> BinaryReader<'a> {
     /// cannot cause shift overflow or unbounded length calculations.
     #[inline]
     pub fn read_varint(&mut self) -> Result<usize> {
+        let (value, _) = self.read_varint_with_raw()?;
+        Ok(value)
+    }
+
+    /// Reads an LEB128 varint and preserves its exact bytes only when non-minimally encoded.
+    #[inline]
+    pub fn read_varint_with_raw(&mut self) -> Result<(usize, Option<Box<[u8]>>)> {
         let start_offset = self.offset();
+        let start_pos = self.pos;
         let mut value: u64 = 0;
         let mut shift = 0u32;
 
@@ -165,9 +173,17 @@ impl<'a> BinaryReader<'a> {
             }
             value |= low << shift;
             if (byte & 0x80) == 0 {
-                return usize::try_from(value).map_err(|_| OpenFlpError::InvalidVarint {
+                let len = usize::try_from(value).map_err(|_| OpenFlpError::InvalidVarint {
                     offset: start_offset,
-                });
+                })?;
+                let consumed = self.pos - start_pos;
+                let minimal = minimal_varint_len(len);
+                let raw = if consumed != minimal {
+                    Some(Box::from(&self.data[start_pos..self.pos]))
+                } else {
+                    None
+                };
+                return Ok((len, raw));
             }
             shift += 7;
         }
@@ -175,6 +191,95 @@ impl<'a> BinaryReader<'a> {
         Err(OpenFlpError::InvalidVarint {
             offset: start_offset,
         })
+    }
+}
+
+/// Returns the byte length of the minimal LEB128 encoding for `value`.
+#[inline]
+pub const fn minimal_varint_len(mut value: usize) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
+/// Appends an unsigned LEB128 varint onto `out`.
+#[inline]
+pub fn encode_varint_into(mut value: usize, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+/// Encodes a null-terminated FLP text string using the target `StringEncoding`.
+pub fn encode_flp_string(text: &str, encoding: StringEncoding) -> Vec<u8> {
+    match encoding {
+        StringEncoding::Ansi => encode_ansi_string(text),
+        StringEncoding::Utf16Le => encode_utf16_string(text),
+    }
+}
+
+/// Encodes text as null-terminated single-byte Windows-1252 (replacing unmapped codepoints with `?`).
+pub fn encode_ansi_string(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 1);
+    for ch in text.chars() {
+        out.push(char_to_cp1252(ch));
+    }
+    out.push(0);
+    out
+}
+
+/// Encodes text as null-terminated little-endian UTF-16.
+pub fn encode_utf16_string(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((text.len() + 1) * 2);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+const fn char_to_cp1252(ch: char) -> u8 {
+    match ch {
+        '\u{20AC}' => 0x80,
+        '\u{201A}' => 0x82,
+        '\u{0192}' => 0x83,
+        '\u{201E}' => 0x84,
+        '\u{2026}' => 0x85,
+        '\u{2020}' => 0x86,
+        '\u{2021}' => 0x87,
+        '\u{02C6}' => 0x88,
+        '\u{2030}' => 0x89,
+        '\u{0160}' => 0x8A,
+        '\u{2039}' => 0x8B,
+        '\u{0152}' => 0x8C,
+        '\u{017D}' => 0x8E,
+        '\u{2018}' => 0x91,
+        '\u{2019}' => 0x92,
+        '\u{201C}' => 0x93,
+        '\u{201D}' => 0x94,
+        '\u{2022}' => 0x95,
+        '\u{2013}' => 0x96,
+        '\u{2014}' => 0x97,
+        '\u{02DC}' => 0x98,
+        '\u{2122}' => 0x99,
+        '\u{0161}' => 0x9A,
+        '\u{203A}' => 0x9B,
+        '\u{0153}' => 0x9C,
+        '\u{017E}' => 0x9E,
+        '\u{0178}' => 0x9F,
+        c if (c as u32) <= 0xFF => c as u8,
+        _ => b'?',
     }
 }
 

@@ -531,6 +531,12 @@ pub struct RawEvent {
     pub id: u8,
     /// Wire payload.
     pub payload: EventPayload,
+    /// Exact raw varint prefix bytes if original encoding was non-minimal.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub raw_varint: Option<Box<[u8]>>,
 }
 
 impl RawEvent {
@@ -604,6 +610,7 @@ pub fn parse_event_stream(
         let event_offset = reader.offset();
         let id = reader.read_u8("event id")?;
 
+        let mut raw_varint = None;
         let payload = match id {
             0..=63 => EventPayload::Byte(reader.read_u8("byte event payload")?),
             64..=127 => EventPayload::Word(reader.read_u16_le("word event payload")?),
@@ -616,7 +623,8 @@ pub fn parse_event_stream(
             }
             128..=191 => EventPayload::DWord(reader.read_u32_le("dword event payload")?),
             192..=255 => {
-                let len = reader.read_varint()?;
+                let (len, prefix) = reader.read_varint_with_raw()?;
+                raw_varint = prefix;
                 if len > limits.max_event_payload_bytes {
                     return Err(OpenFlpError::LimitExceeded {
                         limit: "max_event_payload_bytes",
@@ -653,6 +661,7 @@ pub fn parse_event_stream(
             offset: event_offset,
             id,
             payload,
+            raw_varint,
         });
     }
 

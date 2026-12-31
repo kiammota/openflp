@@ -39,7 +39,7 @@ impl Default for ParseLimits {
 }
 
 /// Parsed `FLhd` header chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FlHeader {
     /// Declared `FLhd` payload size in bytes (normally `6`).
@@ -50,10 +50,16 @@ pub struct FlHeader {
     pub channel_count: u16,
     /// Pulses per quarter note (PPQ / timebase, e.g., `96`, `192`, `384`, `960`).
     pub ppq: u16,
+    /// Extra header bytes preserved when `chunk_size > STANDARD_HEADER_LEN`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub extra_bytes: Vec<u8>,
 }
 
 /// Parsed container view over an `.flp` byte buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlpContainer<'a> {
     /// Parsed `FLhd` header fields.
     pub header: FlHeader,
@@ -115,6 +121,11 @@ impl<'a> FlpContainer<'a> {
         let format = hd_reader.read_i16_le("FLhd format")?;
         let channel_count = hd_reader.read_u16_le("FLhd channel_count")?;
         let ppq = hd_reader.read_u16_le("FLhd ppq")?;
+        let extra_bytes = if hd_size > STANDARD_HEADER_LEN {
+            hd_reader.rest().to_vec()
+        } else {
+            Vec::new()
+        };
 
         if ppq == 0 {
             return Err(OpenFlpError::InvalidHeader {
@@ -166,6 +177,7 @@ impl<'a> FlpContainer<'a> {
                 format,
                 channel_count,
                 ppq,
+                extra_bytes,
             },
             data_offset,
             data_payload,
