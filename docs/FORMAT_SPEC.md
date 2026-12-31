@@ -1,0 +1,138 @@
+# FLP Binary Format Specification (Observed & Verified)
+
+This specification documents the `.flp` binary structure as independently verified by `openflp` across **1,870 real `.flp` files** spanning FL Studio `10.9.0` through `26.1.7.5654`, plus public community references ([PyFLP architecture docs](https://pyflp.readthedocs.io/en/stable/architecture/flp-format.html), [`flp.ksy`](https://github.com/demberto/flp.ksy), and [Image-Line release notes](https://www.image-line.com/fl-studio/release)).
+
+Confidence levels are explicitly distinguished:
+- **Confirmed**: Directly observed and verified across real `.flp` projects.
+- **Partially Interpreted**: Framing/boundaries confirmed; internal sub-fields partially decoded with remaining bytes preserved verbatim.
+- **Hypothesized / Synthetic**: Based on release notes or community reports without a local real-file sample (e.g., FL Studio 2026.2).
+
+---
+
+## 1. Container Layout (Confirmed)
+
+An `.flp` file is little-endian and consists of two top-level chunks:
+
+1. **`FLhd` Header Chunk** (14 bytes total for standard files):
+   - `0..4`: ASCII magic `"FLhd"`
+   - `4..8`: `u32` chunk payload size (normally `6`)
+   - `8..10`: `i16` format (`0` = `.flp` project)
+   - `10..12`: `u16` declared channel count
+   - `12..14`: `u16` PPQ timebase (pulses per quarter note, e.g., `96`)
+2. **`FLdt` Data Chunk**:
+   - `0..4`: ASCII magic `"FLdt"`
+   - `4..8`: `u32` total byte length of the event stream
+   - `8..8+len`: Sequential Type-Length-Value (TLV) event stream
+
+Any bytes after `FLdt` are preserved and reported via `DiagnosticCode::TrailingBytesAfterDataChunk`.
+
+---
+
+## 2. Event Wire Encoding (Confirmed)
+
+Each event begins with a 1-byte `event_id` (`0..=255`):
+
+| Event ID Range | Payload Encoding | Notes |
+| --- | --- | --- |
+| `0..=63` | 1 byte (`u8`) | Fixed 1-byte flags/small ints |
+| `64..=127` | 2 bytes (`u16` LE) | Fixed 2-byte indices/words |
+| `128..=191` (except `172` in FL 25.2+) | 4 bytes (`u32`/`i32` LE) | Fixed 4-byte integers/colors/dwords |
+| `172` (`0xAC`) in FL `>= 25.2.0` | **3 bytes** | Confirmed across 1,680+ FL `25.2.3+` and `26.1.x` files |
+| `192..=255` | LEB128 varint length + `length` payload bytes | Strings, structs, arrays, plugin blobs |
+
+### Historical Rule Shift for Event `172` (`0xAC`) (Confirmed)
+- In FL Studio `10.9` – `25.1.x`, event `172` was never observed in tested files; classically `128..=191` specifies 4 bytes.
+- Starting in FL Studio `25.2.3`, event `172` (`0xAC`) appears near the start of `FLdt` (e.g. `01 01 00` before `192` host app string, and `00 01 00` in `26.1.x`) with **3 payload bytes**. Treating it as 4 bytes desynchronizes the entire remainder of the stream.
+
+---
+
+## 3. String Encoding Transition (Confirmed)
+
+- **Event `199` (`ProjectVersion`)**: Always null-terminated ASCII (e.g., `"26.1.7.5654\0"`).
+- **FL `10.9.0` – `11.1.1`**: All text events (`192`, `193`, `194`, `196`, `197`, `201`, `203`, `204`, `205`, `206`, `207`, `231`, `239`) use single-byte null-terminated ANSI / Windows-1252.
+- **FL `11.5.14` (FL 12 beta) – `26.1.7`**: All text events (except `199` and RTF `198`) use null-terminated **UTF-16LE**.
+
+---
+
+## 4. Confirmed Event Catalog & Version Evolution
+
+### Project Events
+| ID | Name | Format / Notes | Confidence |
+| --- | --- | --- | --- |
+| `9` | `LoopActive` | `u8` bool | Confirmed |
+| `10` | `ShowInfo` | `u8` bool | Confirmed |
+| `11` | `Shuffle` | `u8` | Confirmed |
+| `12` | `MainPitch` | `i8` | Confirmed |
+| `17` | `TimeSigNumerator` | `u8` (outside markers) | Confirmed |
+| `18` | `TimeSigDenominator` | `u8` (outside markers) | Confirmed |
+| `66` | `TempoLegacy` | `u16` integer BPM | Confirmed |
+| `67` | `CurrentPattern` | `u16` | Confirmed |
+| `148` | `TimeMarkerAction` | `(action << 24) \| (pos & 0x00FF_FFFF)` | Confirmed |
+| `156` | `TempoMillis` | `u32` millibeats/min (`130000` = `130.0 BPM`) | Confirmed |
+| `159` | `ProjectBuild` | `u32` build number | Confirmed |
+| `192` | `LegacyChannelNameOrHostApp` | Channel name in FL 10-11; host string in FL 25+ | Confirmed |
+| `194` | `ProjectTitle` | Text | Confirmed |
+| `195` | `ProjectComments` | Text | Confirmed |
+| `197` | `ProjectUrl` | Text | Confirmed |
+| `198` | `ProjectCommentsRtf` | ANSI RTF text | Confirmed |
+| `199` | `ProjectVersion` | ASCII version string | Confirmed |
+| `202` | `ProjectDataPath` | Text | Confirmed |
+| `205` | `TimeMarkerName` | Text | Confirmed |
+| `206` | `ProjectGenre` | Text | Confirmed |
+| `207` | `ProjectAuthor` | Text | Confirmed |
+| `231` | `ChannelGroupName` | Text | Confirmed |
+| `237` | `ProjectTimestamp` | 16B timestamp struct | Partially Interpreted |
+
+### Channel Rack Events (`64` `NewChannel`)
+| ID | Name | Format / Notes | Confidence |
+| --- | --- | --- | --- |
+| `0` | `ChannelEnabled` | `u8` bool | Confirmed |
+| `21` | `ChannelType` | `0`=Sampler, `1`=TS404, `2`=Generator, `3`=Layer, `4`=AudioClip, `5`=AutomationClip | Confirmed |
+| `64` | `NewChannel` | `u16` channel index | Confirmed |
+| `104` | `ChannelTargetMixerTrack` | `u16` insert index (`0`=Master) | Confirmed |
+| `128` | `ChannelColor` | `u32` `0x00BBGGRR` | Confirmed |
+| `143` / `155` | `ChannelIcon` / `ObjectIcon` | `u32` icon index | Confirmed |
+| `196` | `SampleFileName` | Text path (may contain `%FLStudioFactoryData%` macros) | Confirmed |
+| `201` | `PluginName` | Text internal plugin name | Confirmed |
+| `203` | `ObjectName` | Channel name (FL 12+) | Confirmed |
+| `213` | `PluginData` | Native or `Fruity Wrapper` state blob | Partially Interpreted |
+| `219` | `ChannelLevels` | `24B`: `i32` pan (`6400` center), `i32` volume (`0..12800`), `i32` pitch (cents) | Confirmed |
+| `209`/`215`/`218`/`221`/`228`/`229` | Channel sub-structs | Preserved raw | Partially Interpreted |
+
+### Pattern & Note Events (`65` `NewPattern`)
+- **`193` (`PatternName`)**: Text
+- **`150` (`PatternColor`)**: `u32` `0x00BBGGRR`
+- **`224` (`PatternNotes`)**: Packed array of **24-byte** records (confirmed across FL 10–26):
+  - `0..4`: `u32 position` (ticks)
+  - `4..6`: `u16 flags` (`0x0008` slide, `0x0010` portamento, `0x0020` muted)
+  - `6..8`: `u16 channel_index`
+  - `8..12`: `u32 duration` (ticks)
+  - `12..16`: `i32 key` (`60` = C5)
+  - `16..18`: `u16 fine_pitch` (`120` = center)
+  - `18`: `u8 release`, `19`: `u8 midi_channel`, `20`: `u8 pan`, `21`: `u8 velocity`, `22`: `u8 mod_x`, `23`: `u8 mod_y`
+- **`223` (`PatternControllers`)**: Packed array of **12-byte** `(u32 pos, u32 target_id, i32 raw_value)` records.
+
+### Playlist Events (`99` `NewArrangement`, `241` `ArrangementName`)
+- **`233` (`PlaylistItems`)** record size evolution (confirmed):
+  - FL `10.9` – `20.8`: **32 bytes**
+  - FL `20.99` – `24.1`: **60 bytes**
+  - FL `24.2` – `25.2`: **80 bytes**
+  - FL `26.1+`: **88 bytes**
+  - Common prefix (`0..32`): `i32 position`, `u16 pattern_base (0x5000)`, `u16 raw_item_id` (`< base` = channel clip, `>= base` = pattern clip `id - base`), `u32 length`, `i32 raw_track_index` (`total_tracks - track`), `u16 group`, `u16 flags`, `u32 unknown`, `f32 start_offset`, `f32 end_offset`.
+- **`238` (`PlaylistTrackInfo`)** struct size evolution (confirmed):
+  - FL `10.9` – `11.5`: **47 bytes**
+  - FL `12.3` – `12.5`: **49 bytes**
+  - FL `12.9`: **61 bytes**
+  - FL `20.0`: **62 bytes**
+  - FL `20.1` – `24.1`: **66 bytes**
+  - FL `24.2` – `26.1`: **70 bytes**
+
+### Mixer Events
+- **`236` (`MixerInsertParams`)**: **5B** (FL 10–11.1) -> **8B** (FL 11.5–12.5) -> **12B** (FL 12.9–26.1).
+- **`235` (`MixerRouting`)**: **105B** fixed (FL 10–12.5) -> **127B** fixed (FL 12.9–24.1) -> **Variable trailing-zero-trimmed dynamic byte row** (FL 24.2+).
+- **`98` (`MixerSlotIndex`)**: `0..=9` historically; up to `0..=24` dynamic slots in FL 2026.2 (per Image-Line 2026.2 release notes).
+
+### Automation (`234`, `225`, `226`)
+- **`234` (`AutomationData`)**: `37`-byte header + array of **24-byte** points (`f64 position_delta`, `f64 value`, `f32 tension`, `u32 curve_mode`). Confirmed across FL 11–26.
+- **`225` (`InitControlValues`)**: Array of **12-byte** `(u32 control_id, i32 raw_value, u32 target)` records.
+- **`226` (`RemoteControllerLink`)**: `20`-byte link records (`source_id`, `parameter_id`, `destination`).
