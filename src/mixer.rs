@@ -93,6 +93,10 @@ pub struct MixerInsert {
     pub raw_params: Option<Arc<[u8]>>,
     /// Decoded 32-bit flags word from `eid 236` (`bytes[4..8]` in 8B/12B layouts).
     pub param_flags: Option<u32>,
+    /// Output latency compensation in milliseconds (`eid 236`).
+    pub latency_out_ms: Option<f32>,
+    /// Input latency compensation in milliseconds (`eid 236`).
+    pub latency_in_ms: Option<f32>,
     /// Target insert indices this insert routes/sends to (derived from `eid 235` where byte != `0`).
     pub routed_to: Vec<usize>,
     /// Raw routing row bytes (`eid 235`) preserved verbatim.
@@ -136,6 +140,8 @@ impl MixerInsert {
             route_to_master: None,
             raw_params: None,
             param_flags: None,
+            latency_out_ms: None,
+            latency_in_ms: None,
             routed_to: Vec::new(),
             raw_routing: None,
             slots: Vec::new(),
@@ -165,6 +171,31 @@ impl MixerInsert {
     /// Returns `true` if stereo channels are swapped (`param_flags & 0x02 != 0`).
     pub fn is_stereo_swapped(&self) -> Option<bool> {
         self.param_flags.map(|f| (f & 0x02) != 0)
+    }
+
+    /// Returns `true` if the mixer insert is enabled (`param_flags & 0x08 != 0`).
+    pub fn is_enabled(&self) -> Option<bool> {
+        self.param_flags.map(|f| (f & 0x08) != 0)
+    }
+
+    /// Returns `true` if threaded processing is disabled (`param_flags & 0x10 != 0`).
+    pub fn is_threaded(&self) -> Option<bool> {
+        self.param_flags.map(|f| (f & 0x10) == 0)
+    }
+
+    /// Mixer dock strip position (`0` left, `1` middle, `2` right; bits `6..8` of `param_flags`).
+    pub fn dock_mode(&self) -> Option<u8> {
+        self.param_flags.map(|f| ((f & 0xC0) >> 6) as u8)
+    }
+
+    /// Returns `true` if a visual separator precedes this insert (`param_flags & 0x0400 != 0`).
+    pub fn is_separator(&self) -> Option<bool> {
+        self.param_flags.map(|f| (f & 0x0400) != 0)
+    }
+
+    /// Returns `true` if solo/mute lock is enabled (`param_flags & 0x0800 != 0`).
+    pub fn is_mute_locked(&self) -> Option<bool> {
+        self.param_flags.map(|f| (f & 0x0800) != 0)
     }
 
     /// Iterates over populated effect slots on this insert.
@@ -373,6 +404,35 @@ pub fn parse_mixer_param_flags(bytes: &[u8]) -> Option<u32> {
         Some(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
     } else {
         None
+    }
+}
+
+/// Decodes `(latency_out_ms, latency_in_ms)` from `eid 236` across `5B`, `8B`, and `12B` layouts.
+pub(crate) fn parse_mixer_latency(bytes: &[u8], pre_12_8: bool) -> (Option<f32>, Option<f32>) {
+    let f32_at = |o: usize| -> Option<f32> {
+        bytes
+            .get(o..o + 4)
+            .and_then(|s| s.try_into().ok())
+            .map(f32::from_le_bytes)
+    };
+    if bytes.len() >= 12 {
+        (f32_at(0), f32_at(8))
+    } else if bytes.len() >= 8 && !pre_12_8 {
+        (f32_at(0), Some(0.0))
+    } else if bytes.len() >= 5 {
+        let val = -f32_at(0).unwrap_or(0.0);
+        let is_out = if bytes.len() >= 8 {
+            (bytes[4] & 0x20) != 0
+        } else {
+            bytes[4] != 0
+        };
+        if is_out {
+            (Some(val), Some(0.0))
+        } else {
+            (Some(0.0), Some(val))
+        }
+    } else {
+        (None, None)
     }
 }
 

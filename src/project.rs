@@ -5,20 +5,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::automation::{
-    parse_automation_data, parse_init_controls, AutomationClip, AutomationLink, InitControlEntry,
-    LinkKind, RemoteControllerLink,
+    parse_automation_data, parse_automation_lfo, parse_init_controls, AutomationClip,
+    AutomationLink, InitControlEntry, LinkKind, RemoteControllerLink,
 };
 use crate::channels::{
-    Channel, ChannelAdjust, ChannelEcho, ChannelEnvelope, ChannelPolyphony, ChannelTracking,
-    ChannelType, RgbColor,
+    Channel, ChannelAdjust, ChannelEcho, ChannelEnvelope, ChannelParams, ChannelPolyphony,
+    ChannelTracking, ChannelType, RgbColor,
 };
 use crate::container::{FlHeader, FlpContainer, ParseLimits};
 use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticContext, Severity};
 use crate::error::Result;
 use crate::events::{parse_event_stream, KnownEvent, RawEvent};
 use crate::mixer::{
-    apply_mixer_param_records, parse_mixer_param_flags, parse_mixer_param_records,
-    parse_routing_targets, Mixer, MixerInsert, MixerSlot,
+    apply_mixer_param_records, parse_mixer_latency, parse_mixer_param_flags,
+    parse_mixer_param_records, parse_routing_targets, Mixer, MixerInsert, MixerSlot,
 };
 use crate::patterns::{parse_pattern_controllers, parse_pattern_notes, Pattern};
 use crate::playlist::{
@@ -68,6 +68,16 @@ pub struct ScaleHighlight {
     pub mode: i32,
     /// Root note (`bytes[4..8]`).
     pub root: i32,
+}
+
+/// Project creation/edit timestamp (`eid 237`, two `f64` values in days).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WorkTime {
+    /// Days elapsed since 1899-12-30 00:00 (OLE Automation date / local start time).
+    pub started_days: f64,
+    /// Total cumulative time spent working on the project, in days.
+    pub spent_days: f64,
 }
 
 /// Project-level metadata and global transport/settings.
@@ -134,6 +144,8 @@ pub struct ProjectInfo {
     pub playlist_view: Option<PlaylistView>,
     /// Piano roll scale highlighting (`eid 243`).
     pub scale_highlight: Option<ScaleHighlight>,
+    /// Decoded creation timestamp & accumulated work time (`eid 237`).
+    pub work_time: Option<WorkTime>,
     /// Raw timestamp block (`eid 237`), if present.
     pub raw_timestamp: Option<Arc<[u8]>>,
 }
@@ -679,9 +691,16 @@ impl SemanticInterpreter {
                 self.ensure_mixer_insert(insert_idx);
                 if let Some(arc) = ev.payload.as_arc_bytes() {
                     let flags = parse_mixer_param_flags(arc);
+                    let pre_12_8 = self
+                        .version
+                        .as_ref()
+                        .is_some_and(|v| (v.major, v.minor) < (12, 8));
+                    let (lat_out, lat_in) = parse_mixer_latency(arc, pre_12_8);
                     let ins = &mut self.mixer.inserts[insert_idx];
                     ins.raw_params = Some(Arc::clone(arc));
                     ins.param_flags = flags;
+                    ins.latency_out_ms = lat_out;
+                    ins.latency_in_ms = lat_in;
                 }
                 self.pending_plugin_name = None;
                 self.section = ActiveSection::MixerInsert {
@@ -845,7 +864,21 @@ impl SemanticInterpreter {
                 }
             }
             KnownEvent::ProjectTimestamp => {
-                self.info.raw_timestamp = ev.payload.as_arc_bytes().cloned();
+                if let Some(arc) = ev.payload.as_arc_bytes() {
+                    if arc.len() >= 16 {
+                        let started_days = f64::from_le_bytes([
+                            arc[0], arc[1], arc[2], arc[3], arc[4], arc[5], arc[6], arc[7],
+                        ]);
+                        let spent_days = f64::from_le_bytes([
+                            arc[8], arc[9], arc[10], arc[11], arc[12], arc[13], arc[14], arc[15],
+                        ]);
+                        self.info.work_time = Some(WorkTime {
+                            started_days,
+                            spent_days,
+                        });
+                    }
+                    self.info.raw_timestamp = Some(Arc::clone(arc));
+                }
             }
             KnownEvent::ChannelGroupName => {
                 if let Some(b) = ev.payload.as_bytes() {
@@ -931,8 +964,11 @@ impl SemanticInterpreter {
                     match self.section {
                         ActiveSection::Channel(ci) => {
                             if let Some(ch) = self.channels.get_mut(ci) {
+                                let (t, sd) = (ch.plugin.cpu_threaded, ch.plugin.cpu_smart_disable);
                                 ch.plugin =
                                     PluginState::from_raw(Some(name), ch.plugin.state.clone());
+                                ch.plugin.cpu_threaded = t;
+                                ch.plugin.cpu_smart_disable = sd;
                             }
                         }
                         ActiveSection::MixerInsert {
@@ -945,8 +981,12 @@ impl SemanticInterpreter {
                                 .get_mut(insert_idx)
                                 .and_then(|ins| ins.slots.get_mut(si))
                             {
+                                let (t, sd) =
+                                    (slot.plugin.cpu_threaded, slot.plugin.cpu_smart_disable);
                                 slot.plugin =
                                     PluginState::from_raw(Some(name), slot.plugin.state.clone());
+                                slot.plugin.cpu_threaded = t;
+                                slot.plugin.cpu_smart_disable = sd;
                             }
                         }
                         _ => {
@@ -960,12 +1000,15 @@ impl SemanticInterpreter {
                     match self.section {
                         ActiveSection::Channel(ci) => {
                             if let Some(ch) = self.channels.get_mut(ci) {
+                                let (t, sd) = (ch.plugin.cpu_threaded, ch.plugin.cpu_smart_disable);
                                 let name = if ch.plugin.name.is_empty() {
                                     self.pending_plugin_name.take()
                                 } else {
                                     Some(ch.plugin.name.clone())
                                 };
                                 ch.plugin = PluginState::from_raw(name, Some(Arc::clone(arc)));
+                                ch.plugin.cpu_threaded = t;
+                                ch.plugin.cpu_smart_disable = sd;
                             }
                         }
                         ActiveSection::MixerInsert {
@@ -978,15 +1021,50 @@ impl SemanticInterpreter {
                                 .get_mut(insert_idx)
                                 .and_then(|ins| ins.slots.get_mut(si))
                             {
+                                let (t, sd) =
+                                    (slot.plugin.cpu_threaded, slot.plugin.cpu_smart_disable);
                                 let name = if slot.plugin.name.is_empty() {
                                     self.pending_plugin_name.take()
                                 } else {
                                     Some(slot.plugin.name.clone())
                                 };
                                 slot.plugin = PluginState::from_raw(name, Some(Arc::clone(arc)));
+                                slot.plugin.cpu_threaded = t;
+                                slot.plugin.cpu_smart_disable = sd;
                             }
                         }
                         _ => {}
+                    }
+                }
+            }
+            KnownEvent::WindowPositions => {
+                if let Some(b) = ev.payload.as_bytes() {
+                    if let Some(&flags) = b.get(16) {
+                        let threaded = (flags & 0x40) != 0;
+                        let smart_disable = (flags & 0x20) != 0;
+                        match self.section {
+                            ActiveSection::Channel(ci) => {
+                                if let Some(ch) = self.channels.get_mut(ci) {
+                                    ch.plugin.cpu_threaded = Some(threaded);
+                                    ch.plugin.cpu_smart_disable = Some(smart_disable);
+                                }
+                            }
+                            ActiveSection::MixerInsert {
+                                insert_idx,
+                                slot_idx: Some(si),
+                            } => {
+                                if let Some(slot) = self
+                                    .mixer
+                                    .inserts
+                                    .get_mut(insert_idx)
+                                    .and_then(|ins| ins.slots.get_mut(si))
+                                {
+                                    slot.plugin.cpu_threaded = Some(threaded);
+                                    slot.plugin.cpu_smart_disable = Some(smart_disable);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -1075,7 +1153,28 @@ impl SemanticInterpreter {
             KnownEvent::ChannelSamplerFlags => {
                 if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
                     if let Some(ch) = self.channels.get_mut(ci) {
-                        ch.icon = Some(v);
+                        ch.sampler_flags = Some(v);
+                    }
+                }
+            }
+            KnownEvent::ChannelLayerFlags => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.layer_flags = Some(v);
+                    }
+                }
+            }
+            KnownEvent::ChannelFxDelayFlag => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.truncate_swing = Some(v != 0);
+                    }
+                }
+            }
+            KnownEvent::ChannelClipUseLoopPoints => {
+                if let (ActiveSection::Channel(ci), Some(v)) = (self.section, ev.payload.as_u32()) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.custom_color = Some(v != 0);
                     }
                 }
             }
@@ -1211,6 +1310,7 @@ impl SemanticInterpreter {
                     (self.section, ev.payload.as_arc_bytes())
                 {
                     if let Some(ch) = self.channels.get_mut(ci) {
+                        ch.params = Some(ChannelParams::from_bytes(arc));
                         ch.raw_params = Some(Arc::clone(arc));
                     }
                 }
@@ -1310,11 +1410,20 @@ impl SemanticInterpreter {
             KnownEvent::ChannelLoopPoints => {
                 if let (ActiveSection::Channel(ci), Some(b)) = (self.section, ev.payload.as_bytes())
                 {
-                    if b.len() >= 8 {
-                        if let Some(ch) = self.channels.get_mut(ci) {
+                    if let Some(ch) = self.channels.get_mut(ci) {
+                        if b.len() >= 20 {
+                            let start = i64::from_le_bytes([
+                                b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11],
+                            ]);
+                            let end = i64::from_le_bytes([
+                                b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19],
+                            ]);
+                            ch.loop_points_i64 = Some((start, end));
+                        } else if b.len() >= 8 {
                             let start = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                             let end = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
                             ch.loop_points = Some((start, end));
+                            ch.loop_points_i64 = Some((i64::from(start), i64::from(end)));
                         }
                     }
                 }
@@ -1748,11 +1857,13 @@ impl SemanticInterpreter {
                             ),
                         });
                     }
+                    let lfo = parse_automation_lfo(arc, points.len());
                     self.automations.push(AutomationClip {
                         channel_index: ch_idx,
                         name: ch_name,
                         declared_points,
                         points,
+                        lfo,
                         raw_targets: Vec::new(),
                         targets: Vec::new(),
                         raw_data: Arc::clone(arc),
@@ -1804,8 +1915,6 @@ impl SemanticInterpreter {
             // Preserved known events whose internal bytes remain opaque/aux metadata
             KnownEvent::ChannelMixFlag
             | KnownEvent::RegisteredFlag
-            | KnownEvent::ChannelClipUseLoopPoints
-            | KnownEvent::ChannelFxDelayFlag
             | KnownEvent::ChannelResonance
             | KnownEvent::ChannelCutoff
             | KnownEvent::ChannelFxSlot
@@ -1818,10 +1927,8 @@ impl SemanticInterpreter {
             | KnownEvent::ChannelDelayTime
             | KnownEvent::WindowLayoutId
             | KnownEvent::ChannelSampleRange
-            | KnownEvent::ChannelLayerFlags
             | KnownEvent::ProjectHeaderFlag
             | KnownEvent::Event172Extended
-            | KnownEvent::WindowPositions
             | KnownEvent::FileEnd => {}
         }
     }

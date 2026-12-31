@@ -128,8 +128,34 @@ pub struct AutomationPoint {
     pub value: f64,
     /// Curve tension (`-1.0..=1.0`, `0.0` = linear).
     pub tension: f32,
-    /// Curve interpolation mode.
+    /// Curve interpolation mode (`bytes[20]`).
     pub mode: AutomationCurveMode,
+    /// Raw point flag byte (`bytes[23]`, e.g., `2` for tension-enabled interior points).
+    pub flag: u8,
+}
+
+/// Built-in LFO state decoded from `eid 234` header `[4..9]` and trailing LFO block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AutomationLfo {
+    /// LFO enabled (`-1` on, `0` off).
+    pub switch: i32,
+    /// LFO amount (`header[4..8]`, `128` = full range).
+    pub amount: i32,
+    /// LFO combine mode (`header[8]`: `0` multiply, `1` add).
+    pub mode: u8,
+    /// LFO speed (`45819` ≈ 1 cycle per beat).
+    pub speed: i32,
+    /// LFO wave tension (`-128..=128`).
+    pub tension: i32,
+    /// LFO wave skew (`-128..=128`).
+    pub skew: i32,
+    /// LFO pulse width (`-128..=128`).
+    pub pulse_width: i32,
+    /// LFO initial phase offset.
+    pub phase: i32,
+    /// LFO option flags (`0x02` global phase, `0x04` one-sided, `0x08` frozen).
+    pub flags: u8,
 }
 
 /// Parsed Automation Clip envelope belonging to an `AutomationClip` channel (`eid 234`).
@@ -144,6 +170,8 @@ pub struct AutomationClip {
     pub declared_points: Option<u32>,
     /// Decoded automation points.
     pub points: Vec<AutomationPoint>,
+    /// Decoded built-in LFO settings from header + trailing block, if structurally complete.
+    pub lfo: Option<AutomationLfo>,
     /// Target parameter IDs driven by this automation clip (resolved from `eid 227` links).
     pub raw_targets: Vec<u32>,
     /// Decoded semantic targets driven by this automation clip.
@@ -189,15 +217,49 @@ pub fn parse_automation_data(
             break;
         };
         let mode_raw = mode_word & 0xFF;
+        let flag = ((mode_word >> 24) & 0xFF) as u8;
         points.push(AutomationPoint {
             position_delta,
             value,
             tension,
             mode: AutomationCurveMode::from_u32(mode_raw),
+            flag,
         });
     }
 
     (declared_points, points, remainder)
+}
+
+/// Decodes built-in `AutomationLfo` fields from `eid 234` header + trailing LFO block after `point_count` points.
+pub fn parse_automation_lfo(bytes: &[u8], point_count: usize) -> Option<AutomationLfo> {
+    let body_end =
+        AUTOMATION_HEADER_BYTES.checked_add(point_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+    if bytes.len() < body_end {
+        return None;
+    }
+    let i32_at = |s: &[u8], o: usize| -> Option<i32> {
+        s.get(o..o + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(i32::from_le_bytes)
+    };
+    let tail = &bytes[body_end..];
+    if tail.len() < 12 {
+        return None;
+    }
+    let env_count = u32::from_le_bytes([tail[8], tail[9], tail[10], tail[11]]) as usize;
+    let lfo_off = 12usize.checked_add(env_count.checked_mul(AUTOMATION_POINT_BYTES)?)?;
+    let v = tail.get(lfo_off..lfo_off + 44)?;
+    Some(AutomationLfo {
+        amount: i32_at(bytes, 4)?,
+        mode: bytes[8],
+        flags: v[0],
+        switch: i32_at(v, 4)?,
+        speed: i32_at(v, 20)?,
+        tension: i32_at(v, 24)?,
+        skew: i32_at(v, 28)?,
+        pulse_width: i32_at(v, 32)?,
+        phase: i32_at(v, 36)?,
+    })
 }
 
 /// Kind of parameter link stored in event `227` (`AutomationLink`).
@@ -363,7 +425,9 @@ mod tests {
         assert_eq!(rem, 0);
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0].mode, AutomationCurveMode::Hold);
+        assert_eq!(pts[0].flag, 0);
         assert!((pts[1].value - 0.75).abs() < 1e-9);
+        assert!(parse_automation_lfo(&buf, 2).is_some());
 
         assert_eq!(
             AutomationTarget::decode(0x0004_0011),

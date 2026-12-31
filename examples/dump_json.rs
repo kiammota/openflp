@@ -38,7 +38,10 @@ fn main() {
             "root_note": c.root_note,
             "time_shift": c.time_shift,
             "swing_share": c.swing_share,
+            "sampler_flags": c.sampler_flags,
             "loop_points": c.loop_points,
+            "loop_points_i64": c.loop_points_i64,
+            "params": c.params,
             "envelope_count": c.envelopes.len(),
             "sample": c.sample,
             "plugin": {
@@ -46,6 +49,8 @@ fn main() {
                 "display_name": c.plugin.display_name(),
                 "kind": c.plugin.kind,
                 "wrapper": c.plugin.wrapper,
+                "cpu_threaded": c.plugin.cpu_threaded,
+                "cpu_smart_disable": c.plugin.cpu_smart_disable,
                 "state_len": c.plugin.state.as_ref().map(|s| s.len()),
             },
         })).collect::<Vec<_>>(),
@@ -87,6 +92,8 @@ fn main() {
                 "volume": ins.volume,
                 "pan": ins.pan,
                 "stereo_separation": ins.stereo_separation,
+                "latency_out_ms": ins.latency_out_ms,
+                "latency_in_ms": ins.latency_in_ms,
                 "routed_to": ins.routed_to,
                 "sends": ins.sends,
                 "slots": ins.populated_slots().map(|s| serde_json::json!({
@@ -102,6 +109,7 @@ fn main() {
             "channel_index": a.channel_index,
             "name": a.name,
             "point_count": a.points.len(),
+            "lfo": a.lfo,
             "targets": a.targets,
         })).collect::<Vec<_>>(),
         "automation_links": project.automation_links.iter().map(|l| serde_json::json!({

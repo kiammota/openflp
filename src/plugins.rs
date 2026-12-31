@@ -45,6 +45,10 @@ pub struct PluginState {
     pub kind: PluginKind,
     /// Optional metadata decoded from `Fruity Wrapper` sub-chunks.
     pub wrapper: Option<FruityWrapperInfo>,
+    /// Allow threaded processing (`eid 212` `bytes[16] & 0x40 != 0`), if observed.
+    pub cpu_threaded: Option<bool>,
+    /// Smart disable (`eid 212` `bytes[16] & 0x20 != 0`), if observed.
+    pub cpu_smart_disable: Option<bool>,
     /// Opaque raw state bytes from event `213` (`PluginData`), shared without copying.
     pub state: Option<Arc<[u8]>>,
 }
@@ -70,6 +74,8 @@ impl PluginState {
             name: name_str,
             kind,
             wrapper,
+            cpu_threaded: None,
+            cpu_smart_disable: None,
             state,
         }
     }

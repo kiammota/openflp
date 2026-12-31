@@ -93,6 +93,36 @@ pub enum PlaylistClipKind {
     Channel(u16),
 }
 
+/// Playlist track link to an Audio Mixer insert or Channel Rack instrument (`eid 238`, bytes `49..61`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PlaylistTrackLink {
+    /// Link kind (`0` unassigned, `1` audio track, `3` instrument track).
+    pub kind: u32,
+    /// Linked mixer insert index (`0` = Master), when present (`bytes[53..57] >= 0`).
+    pub mixer_insert: Option<u16>,
+    /// Linked channel rack index, when present (`bytes[57..61] >= 0`).
+    pub channel_index: Option<u16>,
+}
+
+/// Performance Mode settings per playlist track (`eid 238`, bytes `22..46`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PlaylistPerfSettings {
+    /// Motion mode (`0..=6`: Stay, One shot, March & wrap/stay/stop, Random, Exclusive random).
+    pub motion: u8,
+    /// Press mode (`0..=3`: Retrigger, Hold & stop, Hold & motion, Latch).
+    pub press: u8,
+    /// Trigger sync (`0..=6`).
+    pub trigger_sync: u8,
+    /// Queue trigger toggle.
+    pub queue: bool,
+    /// Tolerant trigger toggle.
+    pub tolerant: bool,
+    /// Position sync (`0..=6`).
+    pub position_sync: u8,
+}
+
 /// Metadata for a single Playlist track lane (`eid 238` + optional `eid 239` / `eid 43`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -111,6 +141,16 @@ pub struct PlaylistTrack {
     pub height: Option<f32>,
     /// Track locked-to-content / color flag (`eid 43`).
     pub locked_flag: Option<u8>,
+    /// Grouped with track above (`bytes[46] != 0` when `len >= 47`).
+    pub grouped: Option<bool>,
+    /// Group lock bit (`bytes[47] != 0` when `len >= 48`).
+    pub locked: Option<bool>,
+    /// Group collapsed state (`bytes[61] == 0` when `len >= 62`).
+    pub collapsed: Option<bool>,
+    /// Audio/Instrument track link (`len >= 61`).
+    pub track_link: Option<PlaylistTrackLink>,
+    /// Performance Mode track configuration (`len >= 46`).
+    pub performance: Option<PlaylistPerfSettings>,
     /// Full raw `eid 238` struct bytes preserved verbatim (`47`/`49`/`61`/`62`/`66`/`70` bytes).
     pub raw_info: Arc<[u8]>,
 }
@@ -118,6 +158,12 @@ pub struct PlaylistTrack {
 impl PlaylistTrack {
     /// Parses a `PlaylistTrackInfo` (`eid 238`) payload conservatively across FL 10 - 26 layouts.
     pub fn from_raw(raw_info: Arc<[u8]>) -> Self {
+        let i32_at = |o: usize| -> Option<i32> {
+            raw_info
+                .get(o..o + 4)
+                .and_then(|s| s.try_into().ok())
+                .map(i32::from_le_bytes)
+        };
         let index = if raw_info.len() >= 4 {
             u32::from_le_bytes([raw_info[0], raw_info[1], raw_info[2], raw_info[3]])
         } else {
@@ -136,6 +182,33 @@ impl PlaylistTrack {
         let enabled = (raw_info.len() >= 13).then(|| raw_info[12] != 0);
         let height = (raw_info.len() >= 17)
             .then(|| f32::from_le_bytes([raw_info[13], raw_info[14], raw_info[15], raw_info[16]]));
+        let grouped = raw_info.get(46).map(|&b| b != 0);
+        let locked = raw_info.get(47).map(|&b| b != 0);
+        let collapsed = raw_info.get(61).map(|&b| b == 0);
+        let performance = if raw_info.len() >= 46 {
+            Some(PlaylistPerfSettings {
+                motion: i32_at(22).unwrap_or(0).clamp(0, 255) as u8,
+                press: i32_at(26).unwrap_or(0).clamp(0, 255) as u8,
+                trigger_sync: i32_at(30).unwrap_or(5).clamp(0, 255) as u8,
+                queue: i32_at(34).unwrap_or(0) != 0,
+                tolerant: i32_at(38).unwrap_or(1) != 0,
+                position_sync: i32_at(42).unwrap_or(0).clamp(0, 255) as u8,
+            })
+        } else {
+            None
+        };
+        let track_link = if raw_info.len() >= 61 {
+            let kind = i32_at(49).unwrap_or(0) as u32;
+            let mixer_insert = i32_at(53).filter(|&v| v >= 0).map(|v| v as u16);
+            let channel_index = i32_at(57).filter(|&v| v >= 0).map(|v| v as u16);
+            Some(PlaylistTrackLink {
+                kind,
+                mixer_insert,
+                channel_index,
+            })
+        } else {
+            None
+        };
 
         Self {
             index,
@@ -145,6 +218,11 @@ impl PlaylistTrack {
             enabled,
             height,
             locked_flag: None,
+            grouped,
+            locked,
+            collapsed,
+            track_link,
+            performance,
             raw_info,
         }
     }

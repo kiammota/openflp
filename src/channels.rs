@@ -178,7 +178,7 @@ pub struct ChannelPolyphony {
     pub cut_by: Option<u16>,
 }
 
-/// Decoded channel envelope/LFO tab (`eid 218`), preserving original bytes.
+/// Decoded channel envelope/LFO tab (`eid 218`, 68 bytes), preserving original bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChannelEnvelope {
@@ -194,12 +194,28 @@ pub struct ChannelEnvelope {
     pub hold: i32,
     /// Decay (`bytes[20..24]`).
     pub decay: i32,
-    /// Sustain (`bytes[24..28]`).
+    /// Sustain (`bytes[24..28]`, `0..=128`).
     pub sustain: i32,
     /// Release (`bytes[28..32]`).
     pub release: i32,
     /// Amount (`bytes[32..36]`).
     pub amount: i32,
+    /// LFO pre-delay (`bytes[36..40]`).
+    pub lfo_delay: i32,
+    /// LFO attack (`bytes[40..44]`).
+    pub lfo_attack: i32,
+    /// LFO amount (`bytes[44..48]`, `-128..=128`).
+    pub lfo_amount: i32,
+    /// LFO speed (`bytes[48..52]`).
+    pub lfo_speed: i32,
+    /// LFO shape (`bytes[52..56]`: `0` sine, `1` triangle, `2` square).
+    pub lfo_shape: i32,
+    /// Attack curve tension (`bytes[56..60]`, `-128..=128`).
+    pub attack_tension: i32,
+    /// Decay curve tension (`bytes[60..64]`, `-128..=128`).
+    pub decay_tension: i32,
+    /// Release curve tension (`bytes[64..68]`, `-128..=128`).
+    pub release_tension: i32,
     /// Raw `eid 218` payload preserved verbatim.
     pub raw: Arc<[u8]>,
 }
@@ -223,7 +239,137 @@ impl ChannelEnvelope {
             sustain: i(24),
             release: i(28),
             amount: i(32),
+            lfo_delay: i(36),
+            lfo_attack: i(40),
+            lfo_amount: i(44),
+            lfo_speed: i(48),
+            lfo_shape: i(52),
+            attack_tension: i(56),
+            decay_tension: i(60),
+            release_tension: i(64),
             raw,
+        }
+    }
+}
+
+/// Empirically confirmed structured fields inside `eid 215` (`ChannelParams`, `112B`..`168B`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ChannelParams {
+    /// Remove DC offset (`byte 9 != 0`).
+    pub remove_dc: Option<bool>,
+    /// Ping-pong echo (`byte 10 & 0x01 != 0`).
+    pub echo_ping_pong: Option<bool>,
+    /// Fat mode echo (`byte 10 & 0x02 != 0`).
+    pub echo_fat: Option<bool>,
+    /// Follow project main pitch (`byte 11 != 0`).
+    pub follow_main_pitch: Option<bool>,
+    /// Arpeggiator direction (`i32 @ 40`: `0` off, `1` up, `2` down, `3` bounce, `4` sticky, `5` random).
+    pub arp_direction: Option<i32>,
+    /// Arpeggiator octave range (`i32 @ 44`).
+    pub arp_range: Option<i32>,
+    /// Arpeggiator chord index (`i32 @ 48`: `-1` held notes).
+    pub arp_chord: Option<i32>,
+    /// Arpeggiator raw time knob (`i32 @ 52`).
+    pub arp_time_raw: Option<i32>,
+    /// Arpeggiator raw gate (`i32 @ 56`: `0..=48`).
+    pub arp_gate_raw: Option<i32>,
+    /// Arpeggiator slide toggle (`byte 60 != 0`).
+    pub arp_slide: Option<bool>,
+    /// Add root note to played MIDI keys (`byte 63 != 0`).
+    pub add_to_key: Option<bool>,
+    /// Misc note gate knob (`i32 @ 64`).
+    pub gate_raw: Option<i32>,
+    /// Key zone `(low, high)` (`i32 @ 68`, `i32 @ 72`).
+    pub key_range: Option<[i32; 2]>,
+    /// Layer crossfade knob (`i32 @ 76`, `0..=256`).
+    pub layer_crossfade: Option<i32>,
+    /// Normalize sample (`byte 80 != 0`).
+    pub normalize: Option<bool>,
+    /// Reverse sample polarity (`byte 81 != 0`).
+    pub reverse_polarity: Option<bool>,
+    /// Declicking mode (`byte 83`: `0..=6`).
+    pub declick_mode: Option<u8>,
+    /// Sample loop crossfade (`u32 @ 84`).
+    pub crossfade: Option<u32>,
+    /// Sample silence trim threshold (`u32 @ 88`).
+    pub trim_threshold: Option<u32>,
+    /// Arpeggiator repeat count (`i32 @ 92`).
+    pub arp_repeat: Option<i32>,
+    /// Time stretch duration in `1/192` beats (`f32 @ 96`).
+    pub stretch_time_192: Option<f32>,
+    /// Time stretch pitch shift in cents (`i32 @ 100`).
+    pub stretch_pitch_cents: Option<i32>,
+    /// Raw stretch multiplier (`i32 @ 104`: `2^(raw / 10000)`).
+    pub stretch_multiplier_raw: Option<i32>,
+    /// Stretch algorithm (`i32 @ 108`: `0` resample, `-1` Stretch, `-2` Stretch Pro, `1..=9` elastique/slice).
+    pub stretch_mode: Option<i32>,
+    /// Sample start fraction (`f64 @ 128`, `0.0..=1.0`).
+    pub sample_start: Option<f64>,
+    /// Sample length fraction (`f64 @ 136`, `0.0..=1.0`).
+    pub sample_length: Option<f64>,
+    /// Sample start offset fraction (`f64 @ 144`, `0.0..=1.0`).
+    pub sample_start_offset: Option<f64>,
+    /// Loop follows reverse toggle (`byte 156 != 0`).
+    pub loop_follows_reverse: Option<bool>,
+}
+
+impl ChannelParams {
+    /// Decodes confirmed fields from an `eid 215` payload (`112B`..`168B`).
+    pub fn from_bytes(b: &[u8]) -> Self {
+        let i = |o: usize| -> Option<i32> {
+            b.get(o..o + 4)
+                .and_then(|s| s.try_into().ok())
+                .map(i32::from_le_bytes)
+        };
+        let u = |o: usize| -> Option<u32> {
+            b.get(o..o + 4)
+                .and_then(|s| s.try_into().ok())
+                .map(u32::from_le_bytes)
+        };
+        let f32_at = |o: usize| -> Option<f32> {
+            b.get(o..o + 4)
+                .and_then(|s| s.try_into().ok())
+                .map(f32::from_le_bytes)
+        };
+        let f64_at = |o: usize| -> Option<f64> {
+            b.get(o..o + 8)
+                .and_then(|s| s.try_into().ok())
+                .map(f64::from_le_bytes)
+        };
+        let key_range = match (i(68), i(72)) {
+            (Some(lo), Some(hi)) => Some([lo, hi]),
+            _ => None,
+        };
+        Self {
+            remove_dc: b.get(9).map(|&v| v != 0),
+            echo_ping_pong: b.get(10).map(|&v| (v & 0x01) != 0),
+            echo_fat: b.get(10).map(|&v| (v & 0x02) != 0),
+            follow_main_pitch: b.get(11).map(|&v| v != 0),
+            arp_direction: i(40),
+            arp_range: i(44),
+            arp_chord: i(48),
+            arp_time_raw: i(52),
+            arp_gate_raw: i(56),
+            arp_slide: b.get(60).map(|&v| v != 0),
+            add_to_key: b.get(63).map(|&v| v != 0),
+            gate_raw: i(64),
+            key_range,
+            layer_crossfade: i(76),
+            normalize: b.get(80).map(|&v| v != 0),
+            reverse_polarity: b.get(81).map(|&v| v != 0),
+            declick_mode: b.get(83).copied(),
+            crossfade: u(84),
+            trim_threshold: u(88),
+            arp_repeat: i(92),
+            stretch_time_192: f32_at(96),
+            stretch_pitch_cents: i(100),
+            stretch_multiplier_raw: i(104),
+            stretch_mode: i(108),
+            sample_start: f64_at(128),
+            sample_length: f64_at(136),
+            sample_start_offset: f64_at(144),
+            loop_follows_reverse: b.get(156).map(|&v| v != 0),
         }
     }
 }
@@ -276,8 +422,18 @@ pub struct Channel {
     pub swing_share: Option<u16>,
     /// Child channel indices when `channel_type == ChannelType::Layer` (`eid 94`).
     pub layer_children: Vec<u16>,
-    /// Sample loop start/end points in frames (`eid 251`).
+    /// Legacy 32-bit sample loop start/end points (`eid 251` when 8 bytes).
     pub loop_points: Option<(u32, u32)>,
+    /// Signed 64-bit sample loop start/end frames (`eid 251` `bytes[4..20]` or promoted from legacy 8B).
+    pub loop_points_i64: Option<(i64, i64)>,
+    /// Sampler flags (`eid 143`: `RESAMPLE`, `LOAD_REGIONS`, `LOAD_SLICES`, `USE_LOOP`, `KEEP_ON_DISK`).
+    pub sampler_flags: Option<u32>,
+    /// Layer channel mode flags (`eid 144`: random/crossfade/in-turn).
+    pub layer_flags: Option<u32>,
+    /// Truncate swing notes (`eid 48`).
+    pub truncate_swing: Option<bool>,
+    /// Custom channel color flag (`eid 41`).
+    pub custom_color: Option<bool>,
     /// Associated sample reference (`eid 196`), if any.
     pub sample: Option<SampleReference>,
     /// Instrument/generator plugin identity and opaque state (`eid 201` + `eid 213`).
@@ -294,6 +450,8 @@ pub struct Channel {
     pub tracking_key: Option<ChannelTracking>,
     /// Decoded envelope/LFO tabs (`eid 218`).
     pub envelopes: Vec<ChannelEnvelope>,
+    /// Decoded `eid 215` parameters (`ChannelParams`).
+    pub params: Option<ChannelParams>,
     /// Raw `ChannelParams` struct (`eid 215`), preserved for non-destructive inspection.
     pub raw_params: Option<Arc<[u8]>>,
     /// Raw `ChannelEcho` struct (`eid 209`).
@@ -333,6 +491,11 @@ impl Channel {
             swing_share: None,
             layer_children: Vec::new(),
             loop_points: None,
+            loop_points_i64: None,
+            sampler_flags: None,
+            layer_flags: None,
+            truncate_swing: None,
+            custom_color: None,
             sample: None,
             plugin: PluginState::from_raw(None, None),
             echo: None,
@@ -341,6 +504,7 @@ impl Channel {
             tracking_volume: None,
             tracking_key: None,
             envelopes: Vec::new(),
+            params: None,
             raw_params: None,
             raw_polyphony: None,
             raw_levels: None,
