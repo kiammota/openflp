@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::channels::RgbColor;
 use crate::error::{OpenFlpError, Result};
-use crate::reader::BinaryReader;
 use crate::versions::PlaylistItemLayout;
 
 /// Default `pattern_base` threshold separating channel clips (`< 0x5000`) from pattern clips (`>= 0x5000`).
@@ -177,18 +176,13 @@ pub struct PlaylistTrack {
 impl PlaylistTrack {
     /// Parses a `PlaylistTrackInfo` (`eid 238`) payload conservatively across FL 10 - 26 layouts.
     pub fn from_raw(raw_info: Arc<[u8]>) -> Self {
-        let i32_at = |o: usize| -> Option<i32> {
-            raw_info
-                .get(o..o + 4)
-                .and_then(|s| s.try_into().ok())
-                .map(i32::from_le_bytes)
-        };
-        let index = if raw_info.len() >= 4 {
+        let len = raw_info.len();
+        let index = if len >= 4 {
             u32::from_le_bytes([raw_info[0], raw_info[1], raw_info[2], raw_info[3]])
         } else {
             0
         };
-        let color = (raw_info.len() >= 8).then(|| {
+        let color = (len >= 8).then(|| {
             RgbColor::from_fl_u32(u32::from_le_bytes([
                 raw_info[4],
                 raw_info[5],
@@ -196,30 +190,53 @@ impl PlaylistTrack {
                 raw_info[7],
             ]))
         });
-        let icon = (raw_info.len() >= 12)
+        let icon = (len >= 12)
             .then(|| u32::from_le_bytes([raw_info[8], raw_info[9], raw_info[10], raw_info[11]]));
-        let enabled = (raw_info.len() >= 13).then(|| raw_info[12] != 0);
-        let height = (raw_info.len() >= 17)
+        let enabled = (len >= 13).then(|| raw_info[12] != 0);
+        let height = (len >= 17)
             .then(|| f32::from_le_bytes([raw_info[13], raw_info[14], raw_info[15], raw_info[16]]));
-        let grouped = raw_info.get(46).map(|&b| b != 0);
-        let locked = raw_info.get(47).map(|&b| b != 0);
-        let collapsed = raw_info.get(61).map(|&b| b == 0);
-        let performance = if raw_info.len() >= 46 {
+        let grouped = (len > 46).then(|| raw_info[46] != 0);
+        let locked = (len > 47).then(|| raw_info[47] != 0);
+        let collapsed = (len > 61).then(|| raw_info[61] == 0);
+
+        let performance = if len >= 46 {
+            let i_at = |o: usize| {
+                i32::from_le_bytes([
+                    raw_info[o],
+                    raw_info[o + 1],
+                    raw_info[o + 2],
+                    raw_info[o + 3],
+                ])
+            };
             Some(PlaylistPerfSettings {
-                motion: i32_at(22).unwrap_or(0).clamp(0, 255) as u8,
-                press: i32_at(26).unwrap_or(0).clamp(0, 255) as u8,
-                trigger_sync: i32_at(30).unwrap_or(5).clamp(0, 255) as u8,
-                queue: i32_at(34).unwrap_or(0) != 0,
-                tolerant: i32_at(38).unwrap_or(1) != 0,
-                position_sync: i32_at(42).unwrap_or(0).clamp(0, 255) as u8,
+                motion: i_at(22).clamp(0, 255) as u8,
+                press: i_at(26).clamp(0, 255) as u8,
+                trigger_sync: i_at(30).clamp(0, 255) as u8,
+                queue: i_at(34) != 0,
+                tolerant: i_at(38) != 0,
+                position_sync: i_at(42).clamp(0, 255) as u8,
             })
         } else {
             None
         };
-        let track_link = if raw_info.len() >= 61 {
-            let kind = i32_at(49).unwrap_or(0) as u32;
-            let mixer_insert = i32_at(53).filter(|&v| v >= 0).map(|v| v as u16);
-            let channel_index = i32_at(57).filter(|&v| v >= 0).map(|v| v as u16);
+        let track_link = if len >= 61 {
+            let i_at = |o: usize| {
+                i32::from_le_bytes([
+                    raw_info[o],
+                    raw_info[o + 1],
+                    raw_info[o + 2],
+                    raw_info[o + 3],
+                ])
+            };
+            let kind = i_at(49) as u32;
+            let mixer_insert = match i_at(53) {
+                v if v >= 0 => Some(v as u16),
+                _ => None,
+            };
+            let channel_index = match i_at(57) {
+                v if v >= 0 => Some(v as u16),
+                _ => None,
+            };
             Some(PlaylistTrackLink {
                 kind,
                 mixer_insert,
@@ -630,57 +647,22 @@ pub fn encode_playlist_items(
     Ok(out)
 }
 
-/// Decodes playlist clip records from an `eid 233` (`PlaylistItems`) payload.
-pub fn parse_playlist_items(
+fn parse_items_stride<const STRIDE: usize, const HAS_V60: bool, const HAS_V80: bool>(
     bytes: &[u8],
-    layout: PlaylistItemLayout,
+    count: usize,
     default_playlist_tracks: usize,
-    max_records: usize,
-) -> (Vec<PlaylistItem>, usize, bool) {
-    let rec_len = layout.byte_len();
-    if bytes.is_empty() || rec_len < 32 {
-        return (Vec::new(), bytes.len(), false);
-    }
-
-    let total = bytes.len() / rec_len;
-    let remainder = bytes.len() % rec_len;
-    let truncated = total > max_records;
-    let count = total.min(max_records);
-
+) -> Vec<PlaylistItem> {
     let mut items = Vec::with_capacity(count);
-    for idx in 0..count {
-        let slice = &bytes[idx * rec_len..(idx + 1) * rec_len];
-        let mut reader = BinaryReader::new(slice);
-        let Ok(position) = reader.read_i32_le("playlist item pos") else {
-            break;
-        };
-        let Ok(pattern_base) = reader.read_u16_le("playlist item pattern_base") else {
-            break;
-        };
-        let Ok(raw_item_id) = reader.read_u16_le("playlist item id") else {
-            break;
-        };
-        let Ok(length) = reader.read_u32_le("playlist item len") else {
-            break;
-        };
-        let Ok(raw_track_index) = reader.read_i32_le("playlist item track") else {
-            break;
-        };
-        let Ok(group) = reader.read_u16_le("playlist item group") else {
-            break;
-        };
-        let Ok(flags) = reader.read_u16_le("playlist item flags") else {
-            break;
-        };
-        let Ok(_unknown_20_24) = reader.read_u32_le("playlist item unknown") else {
-            break;
-        };
-        let Ok(start_offset) = reader.read_f32_le("playlist item start_offset") else {
-            break;
-        };
-        let Ok(end_offset) = reader.read_f32_le("playlist item end_offset") else {
-            break;
-        };
+    for slice in bytes[..count * STRIDE].chunks_exact(STRIDE) {
+        let position = i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+        let pattern_base = u16::from_le_bytes([slice[4], slice[5]]);
+        let raw_item_id = u16::from_le_bytes([slice[6], slice[7]]);
+        let length = u32::from_le_bytes([slice[8], slice[9], slice[10], slice[11]]);
+        let raw_track_index = i32::from_le_bytes([slice[12], slice[13], slice[14], slice[15]]);
+        let group = u16::from_le_bytes([slice[16], slice[17]]);
+        let flags = u16::from_le_bytes([slice[18], slice[19]]);
+        let start_offset = f32::from_le_bytes([slice[24], slice[25], slice[26], slice[27]]);
+        let end_offset = f32::from_le_bytes([slice[28], slice[29], slice[30], slice[31]]);
 
         let base = if pattern_base == 0 {
             DEFAULT_PATTERN_BASE
@@ -692,7 +674,6 @@ pub fn parse_playlist_items(
         } else {
             PlaylistClipKind::Channel(raw_item_id)
         };
-
         let track_index =
             if raw_track_index >= 0 && (raw_track_index as usize) < default_playlist_tracks {
                 Some((default_playlist_tracks - raw_track_index as usize) as u32)
@@ -700,31 +681,78 @@ pub fn parse_playlist_items(
                 None
             };
 
-        let f32_at = |o: usize| {
-            (slice.len() >= o + 4)
-                .then(|| f32::from_le_bytes([slice[o], slice[o + 1], slice[o + 2], slice[o + 3]]))
+        let (
+            unique_id,
+            fade_in,
+            fade_in_tension,
+            fade_out,
+            fade_out_tension,
+            gain,
+            fade_flags,
+            stretch_ratio,
+            crossfade_target,
+            raw_extended,
+        ) = if HAS_V60 {
+            let unique_id = Some(u32::from_le_bytes([
+                slice[32], slice[33], slice[34], slice[35],
+            ]));
+            let fade_in = Some(f32::from_le_bytes([
+                slice[36], slice[37], slice[38], slice[39],
+            ]));
+            let fade_in_tension = Some(f32::from_le_bytes([
+                slice[40], slice[41], slice[42], slice[43],
+            ]));
+            let fade_out = Some(f32::from_le_bytes([
+                slice[44], slice[45], slice[46], slice[47],
+            ]));
+            let fade_out_tension = Some(f32::from_le_bytes([
+                slice[48], slice[49], slice[50], slice[51],
+            ]));
+            let gain = Some(f32::from_le_bytes([
+                slice[52], slice[53], slice[54], slice[55],
+            ]));
+            let fade_flags = Some(u32::from_le_bytes([
+                slice[56], slice[57], slice[58], slice[59],
+            ]));
+            let (stretch_ratio, crossfade_target) = if HAS_V80 {
+                (
+                    Some(f64::from_le_bytes([
+                        slice[64], slice[65], slice[66], slice[67], slice[68], slice[69],
+                        slice[70], slice[71],
+                    ])),
+                    Some(i32::from_le_bytes([
+                        slice[76], slice[77], slice[78], slice[79],
+                    ])),
+                )
+            } else {
+                (None, None)
+            };
+            (
+                unique_id,
+                fade_in,
+                fade_in_tension,
+                fade_out,
+                fade_out_tension,
+                gain,
+                fade_flags,
+                stretch_ratio,
+                crossfade_target,
+                slice[32..].to_vec(),
+            )
+        } else {
+            (
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
         };
-        let u32_at = |o: usize| {
-            (slice.len() >= o + 4)
-                .then(|| u32::from_le_bytes([slice[o], slice[o + 1], slice[o + 2], slice[o + 3]]))
-        };
-
-        let unique_id = u32_at(32);
-        let fade_in = f32_at(36);
-        let fade_in_tension = f32_at(40);
-        let fade_out = f32_at(44);
-        let fade_out_tension = f32_at(48);
-        let gain = f32_at(52);
-        let fade_flags = u32_at(56);
-        let stretch_ratio = (slice.len() >= 72).then(|| {
-            f64::from_le_bytes([
-                slice[64], slice[65], slice[66], slice[67], slice[68], slice[69], slice[70],
-                slice[71],
-            ])
-        });
-        let crossfade_target = (slice.len() >= 80)
-            .then(|| i32::from_le_bytes([slice[76], slice[77], slice[78], slice[79]]));
-        let raw_extended = slice[32..].to_vec();
 
         items.push(PlaylistItem {
             position,
@@ -750,6 +778,40 @@ pub fn parse_playlist_items(
             raw_extended,
         });
     }
+    items
+}
+
+/// Decodes playlist clip records from an `eid 233` (`PlaylistItems`) payload.
+pub fn parse_playlist_items(
+    bytes: &[u8],
+    layout: PlaylistItemLayout,
+    default_playlist_tracks: usize,
+    max_records: usize,
+) -> (Vec<PlaylistItem>, usize, bool) {
+    let rec_len = layout.byte_len();
+    if bytes.is_empty() || rec_len < 32 {
+        return (Vec::new(), bytes.len(), false);
+    }
+
+    let total = bytes.len() / rec_len;
+    let remainder = bytes.len() % rec_len;
+    let truncated = total > max_records;
+    let count = total.min(max_records);
+
+    let items = match layout {
+        PlaylistItemLayout::V32 => {
+            parse_items_stride::<32, false, false>(bytes, count, default_playlist_tracks)
+        }
+        PlaylistItemLayout::V60 => {
+            parse_items_stride::<60, true, false>(bytes, count, default_playlist_tracks)
+        }
+        PlaylistItemLayout::V80 => {
+            parse_items_stride::<80, true, true>(bytes, count, default_playlist_tracks)
+        }
+        PlaylistItemLayout::V88 => {
+            parse_items_stride::<88, true, true>(bytes, count, default_playlist_tracks)
+        }
+    };
 
     (items, remainder, truncated)
 }

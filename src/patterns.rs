@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::channels::RgbColor;
 use crate::playlist::TimeMarker;
-use crate::reader::BinaryReader;
 
 /// Byte length of each Piano Roll note record inside event `224` (`PatternNotes`).
 pub const NOTE_RECORD_BYTES: usize = 24;
@@ -152,59 +151,20 @@ pub fn parse_pattern_notes(bytes: &[u8], max_records: usize) -> (Vec<Note>, usiz
     let count = total_records.min(max_records);
 
     let mut notes = Vec::with_capacity(count);
-    let mut reader = BinaryReader::new(&bytes[..count * NOTE_RECORD_BYTES]);
-
-    while !reader.is_eof() {
-        let Ok(position) = reader.read_u32_le("note position") else {
-            break;
-        };
-        let Ok(flags) = reader.read_u16_le("note flags") else {
-            break;
-        };
-        let Ok(channel_index) = reader.read_u16_le("note channel") else {
-            break;
-        };
-        let Ok(duration) = reader.read_u32_le("note duration") else {
-            break;
-        };
-        let Ok(key) = reader.read_i32_le("note key") else {
-            break;
-        };
-        let Ok(fine_pitch) = reader.read_u16_le("note fine_pitch") else {
-            break;
-        };
-        let Ok(release) = reader.read_u8("note release") else {
-            break;
-        };
-        let Ok(midi_channel) = reader.read_u8("note midi_channel") else {
-            break;
-        };
-        let Ok(pan) = reader.read_u8("note pan") else {
-            break;
-        };
-        let Ok(velocity) = reader.read_u8("note velocity") else {
-            break;
-        };
-        let Ok(mod_x) = reader.read_u8("note mod_x") else {
-            break;
-        };
-        let Ok(mod_y) = reader.read_u8("note mod_y") else {
-            break;
-        };
-
+    for c in bytes[..count * NOTE_RECORD_BYTES].chunks_exact(NOTE_RECORD_BYTES) {
         notes.push(Note {
-            position,
-            flags,
-            channel_index,
-            duration,
-            key,
-            fine_pitch,
-            release,
-            midi_channel,
-            pan,
-            velocity,
-            mod_x,
-            mod_y,
+            position: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+            flags: u16::from_le_bytes([c[4], c[5]]),
+            channel_index: u16::from_le_bytes([c[6], c[7]]),
+            duration: u32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+            key: i32::from_le_bytes([c[12], c[13], c[14], c[15]]),
+            fine_pitch: u16::from_le_bytes([c[16], c[17]]),
+            release: c[18],
+            midi_channel: c[19],
+            pan: c[20],
+            velocity: c[21],
+            mod_x: c[22],
+            mod_y: c[23],
         });
     }
 
@@ -235,21 +195,11 @@ pub fn parse_pattern_controllers(
     let count = total.min(max_records);
 
     let mut out = Vec::with_capacity(count);
-    let mut reader = BinaryReader::new(&bytes[..count * REC]);
-    while !reader.is_eof() {
-        let Ok(position) = reader.read_u32_le("controller position") else {
-            break;
-        };
-        let Ok(target_id) = reader.read_u32_le("controller target") else {
-            break;
-        };
-        let Ok(raw_value) = reader.read_i32_le("controller value") else {
-            break;
-        };
+    for c in bytes[..count * REC].chunks_exact(REC) {
         out.push(PatternControllerEvent {
-            position,
-            target_id,
-            raw_value,
+            position: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+            target_id: u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+            raw_value: i32::from_le_bytes([c[8], c[9], c[10], c[11]]),
         });
     }
 

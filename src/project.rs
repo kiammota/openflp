@@ -244,7 +244,35 @@ impl Project {
             });
         }
         let bytes = fs::read(path)?;
-        Self::parse_with_options(&bytes, options)
+        let (header, stream, trailing, trailing_len, trailing_off) = {
+            let container = FlpContainer::parse(&bytes, &options.limits)?;
+            let stream = parse_event_stream(
+                container.data_payload,
+                container.data_offset,
+                &options.limits,
+                options.version_override.as_ref(),
+            )?;
+            let trailing_len = container.trailing_bytes.len();
+            let trailing_off = container.data_offset + container.data_payload.len();
+            let trailing: Arc<[u8]> = Arc::from(container.trailing_bytes);
+            (
+                container.header,
+                stream,
+                trailing,
+                trailing_len,
+                trailing_off,
+            )
+        };
+        drop(bytes);
+
+        Ok(Self::from_parsed_parts(
+            header,
+            stream,
+            trailing,
+            trailing_len,
+            trailing_off,
+            options,
+        ))
     }
 
     /// Parses an `.flp` project from an in-memory byte slice using default [`ParseOptions`].
@@ -274,19 +302,36 @@ impl Project {
             &options.limits,
             options.version_override.as_ref(),
         )?;
+        let trailing_len = container.trailing_bytes.len();
+        let trailing_off = container.data_offset + container.data_payload.len();
+        let trailing: Arc<[u8]> = Arc::from(container.trailing_bytes);
+        Ok(Self::from_parsed_parts(
+            container.header,
+            stream,
+            trailing,
+            trailing_len,
+            trailing_off,
+            options,
+        ))
+    }
 
+    fn from_parsed_parts(
+        header: FlHeader,
+        stream: crate::events::ParsedEventStream,
+        trailing: Arc<[u8]>,
+        trailing_len: usize,
+        trailing_off: usize,
+        options: &ParseOptions,
+    ) -> Self {
         let mut diagnostics = Vec::new();
-        if !container.trailing_bytes.is_empty() {
+        if trailing_len != 0 {
             diagnostics.push(Diagnostic {
                 severity: Severity::Warning,
                 code: DiagnosticCode::TrailingBytesAfterDataChunk,
-                offset: Some(container.data_offset + container.data_payload.len()),
+                offset: Some(trailing_off),
                 event_id: None,
                 context: DiagnosticContext::Project,
-                message: format!(
-                    "{} trailing byte(s) found after FLdt chunk",
-                    container.trailing_bytes.len()
-                ),
+                message: format!("{trailing_len} trailing byte(s) found after FLdt chunk"),
             });
         }
 
@@ -330,15 +375,14 @@ impl Project {
         }
 
         let interpreter = SemanticInterpreter::new(
-            container.header,
+            header,
             stream.detected_version,
             raw_version_string,
             stream.profile,
             options.limits,
             diagnostics,
         );
-        let trailing: Arc<[u8]> = Arc::from(container.trailing_bytes);
-        Ok(interpreter.interpret(stream.events, trailing))
+        interpreter.interpret(stream.events, trailing)
     }
 
     /// Creates a new empty FL Studio project targeting the default `Fl2026` (`26.1.7`) profile.
@@ -937,6 +981,7 @@ impl SemanticInterpreter {
             tempo_bpm: 140.0,
             ..Default::default()
         };
+        let channel_cap = usize::from(header.channel_count).min(64);
         Self {
             header,
             version,
@@ -944,7 +989,7 @@ impl SemanticInterpreter {
             profile,
             limits,
             info,
-            channels: Vec::new(),
+            channels: Vec::with_capacity(channel_cap),
             patterns: Vec::new(),
             arrangements: Vec::new(),
             markers: Vec::new(),
@@ -1031,6 +1076,22 @@ impl SemanticInterpreter {
     }
 
     fn ensure_mixer_insert(&mut self, idx: usize) -> usize {
+        if self.mixer.inserts.capacity() <= idx {
+            let expected = self
+                .mixer
+                .declared_insert_count
+                .map(usize::from)
+                .unwrap_or_else(|| match self.profile.mixer_routing_layout {
+                    crate::versions::MixerRoutingLayout::Fixed105 => 105,
+                    crate::versions::MixerRoutingLayout::Fixed127 => 127,
+                    crate::versions::MixerRoutingLayout::DynamicTrimmed => 18,
+                })
+                .max(idx.saturating_add(1))
+                .min(512);
+            self.mixer
+                .inserts
+                .reserve(expected.saturating_sub(self.mixer.inserts.len()));
+        }
         while self.mixer.inserts.len() <= idx {
             let next_id = self.mixer.inserts.len();
             self.mixer.inserts.push(MixerInsert::new(next_id));
@@ -1192,13 +1253,21 @@ impl SemanticInterpreter {
                     _ => self.ensure_mixer_insert(self.next_mixer_insert.saturating_sub(1)),
                 };
                 let ins = &mut self.mixer.inserts[insert_idx];
-                let slot_vec_idx =
-                    if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num) {
+                let slot_vec_idx = if let Some(s) = ins.slots.get(usize::from(slot_num)) {
+                    if s.index == slot_num {
+                        usize::from(slot_num)
+                    } else if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num) {
                         pos
                     } else {
                         ins.slots.push(MixerSlot::new(slot_num));
                         ins.slots.len() - 1
-                    };
+                    }
+                } else if let Some(pos) = ins.slots.iter().position(|s| s.index == slot_num) {
+                    pos
+                } else {
+                    ins.slots.push(MixerSlot::new(slot_num));
+                    ins.slots.len() - 1
+                };
                 self.pending_plugin_name = None;
                 self.section = ActiveSection::MixerInsert {
                     insert_idx,
@@ -1441,11 +1510,7 @@ impl SemanticInterpreter {
                     match self.section {
                         ActiveSection::Channel(ci) => {
                             if let Some(ch) = self.channels.get_mut(ci) {
-                                let (t, sd) = (ch.plugin.cpu_threaded, ch.plugin.cpu_smart_disable);
-                                ch.plugin =
-                                    PluginState::from_raw(Some(name), ch.plugin.state.clone());
-                                ch.plugin.cpu_threaded = t;
-                                ch.plugin.cpu_smart_disable = sd;
+                                ch.plugin.set_name_in_place(name);
                             }
                         }
                         ActiveSection::MixerInsert {
@@ -1458,12 +1523,7 @@ impl SemanticInterpreter {
                                 .get_mut(insert_idx)
                                 .and_then(|ins| ins.slots.get_mut(si))
                             {
-                                let (t, sd) =
-                                    (slot.plugin.cpu_threaded, slot.plugin.cpu_smart_disable);
-                                slot.plugin =
-                                    PluginState::from_raw(Some(name), slot.plugin.state.clone());
-                                slot.plugin.cpu_threaded = t;
-                                slot.plugin.cpu_smart_disable = sd;
+                                slot.plugin.set_name_in_place(name);
                             }
                         }
                         _ => {
@@ -1477,15 +1537,14 @@ impl SemanticInterpreter {
                     match self.section {
                         ActiveSection::Channel(ci) => {
                             if let Some(ch) = self.channels.get_mut(ci) {
-                                let (t, sd) = (ch.plugin.cpu_threaded, ch.plugin.cpu_smart_disable);
-                                let name = if ch.plugin.name.is_empty() {
-                                    self.pending_plugin_name.take()
-                                } else {
-                                    Some(ch.plugin.name.clone())
-                                };
-                                ch.plugin = PluginState::from_raw(name, Some(Arc::clone(arc)));
-                                ch.plugin.cpu_threaded = t;
-                                ch.plugin.cpu_smart_disable = sd;
+                                if ch.plugin.name.is_empty() {
+                                    if let Some(pending) = self.pending_plugin_name.take() {
+                                        ch.plugin.name = pending;
+                                        ch.plugin.kind =
+                                            PluginState::classify_name(&ch.plugin.name);
+                                    }
+                                }
+                                ch.plugin.set_state_in_place(Arc::clone(arc));
                             }
                         }
                         ActiveSection::MixerInsert {
@@ -1498,16 +1557,14 @@ impl SemanticInterpreter {
                                 .get_mut(insert_idx)
                                 .and_then(|ins| ins.slots.get_mut(si))
                             {
-                                let (t, sd) =
-                                    (slot.plugin.cpu_threaded, slot.plugin.cpu_smart_disable);
-                                let name = if slot.plugin.name.is_empty() {
-                                    self.pending_plugin_name.take()
-                                } else {
-                                    Some(slot.plugin.name.clone())
-                                };
-                                slot.plugin = PluginState::from_raw(name, Some(Arc::clone(arc)));
-                                slot.plugin.cpu_threaded = t;
-                                slot.plugin.cpu_smart_disable = sd;
+                                if slot.plugin.name.is_empty() {
+                                    if let Some(pending) = self.pending_plugin_name.take() {
+                                        slot.plugin.name = pending;
+                                        slot.plugin.kind =
+                                            PluginState::classify_name(&slot.plugin.name);
+                                    }
+                                }
+                                slot.plugin.set_state_in_place(Arc::clone(arc));
                             }
                         }
                         _ => {}
@@ -1995,7 +2052,11 @@ impl SemanticInterpreter {
                         });
                     }
                     if let Some(pat) = self.patterns.get_mut(pi) {
-                        pat.notes.extend(notes);
+                        if pat.notes.is_empty() {
+                            pat.notes = notes;
+                        } else {
+                            pat.notes.extend(notes);
+                        }
                     }
                 }
             }
@@ -2030,7 +2091,11 @@ impl SemanticInterpreter {
                         });
                     }
                     if let Some(pat) = self.patterns.get_mut(pi) {
-                        pat.controllers.extend(ctrls);
+                        if pat.controllers.is_empty() {
+                            pat.controllers = ctrls;
+                        } else {
+                            pat.controllers.extend(ctrls);
+                        }
                         pat.raw_controllers = Some(Arc::clone(arc));
                     }
                 }
@@ -2087,7 +2152,11 @@ impl SemanticInterpreter {
                         });
                     }
                     if let Some(arr) = self.arrangements.get_mut(arr_idx) {
-                        arr.items.extend(items);
+                        if arr.items.is_empty() {
+                            arr.items = items;
+                        } else {
+                            arr.items.extend(items);
+                        }
                     }
                 }
             }
@@ -2100,6 +2169,10 @@ impl SemanticInterpreter {
                     };
                     let track = PlaylistTrack::from_raw(Arc::clone(arc));
                     if let Some(arr) = self.arrangements.get_mut(arr_idx) {
+                        if arr.tracks.is_empty() {
+                            arr.tracks
+                                .reserve(self.profile.default_playlist_tracks.min(512));
+                        }
                         arr.tracks.push(track);
                     }
                 }
@@ -2304,7 +2377,11 @@ impl SemanticInterpreter {
                     ) {
                         self.info.master_volume_raw = Some(main_vol);
                     }
-                    self.mixer.raw_param_records.extend(records);
+                    if self.mixer.raw_param_records.is_empty() {
+                        self.mixer.raw_param_records = records;
+                    } else {
+                        self.mixer.raw_param_records.extend(records);
+                    }
                 }
             }
 
@@ -2394,7 +2471,11 @@ impl SemanticInterpreter {
                             ),
                         });
                     }
-                    self.init_controls.extend(entries);
+                    if self.init_controls.is_empty() {
+                        self.init_controls = entries;
+                    } else {
+                        self.init_controls.extend(entries);
+                    }
                 }
             }
 

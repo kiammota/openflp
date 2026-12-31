@@ -294,6 +294,30 @@ pub struct ChannelEnvelope {
 
 impl ChannelEnvelope {
     pub(crate) fn from_arc(raw: Arc<[u8]>) -> Self {
+        if raw.len() >= 68 {
+            let b = &raw[..68];
+            let i = |o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            return Self {
+                flags: i(0),
+                enabled: i(4) != 0,
+                predelay: i(8),
+                attack: i(12),
+                hold: i(16),
+                decay: i(20),
+                sustain: i(24),
+                release: i(28),
+                amount: i(32),
+                lfo_delay: i(36),
+                lfo_attack: i(40),
+                lfo_amount: i(44),
+                lfo_speed: i(48),
+                lfo_shape: i(52),
+                attack_tension: i(56),
+                decay_tension: i(60),
+                release_tension: i(64),
+                raw,
+            };
+        }
         let i = |o: usize| {
             if raw.len() >= o + 4 {
                 i32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]])
@@ -444,25 +468,75 @@ pub struct ChannelParams {
 impl ChannelParams {
     /// Decodes confirmed fields from an `eid 215` payload (`112B`..`168B`).
     pub fn from_bytes(b: &[u8]) -> Self {
+        if b.len() >= 157 {
+            let i = |o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let f32_at = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let f64_at = |o: usize| {
+                f64::from_le_bytes([
+                    b[o],
+                    b[o + 1],
+                    b[o + 2],
+                    b[o + 3],
+                    b[o + 4],
+                    b[o + 5],
+                    b[o + 6],
+                    b[o + 7],
+                ])
+            };
+            return Self {
+                remove_dc: Some(b[9] != 0),
+                echo_ping_pong: Some((b[10] & 0x01) != 0),
+                echo_fat: Some((b[10] & 0x02) != 0),
+                follow_main_pitch: Some(b[11] != 0),
+                arp_direction: Some(i(40)),
+                arp_range: Some(i(44)),
+                arp_chord: Some(i(48)),
+                arp_time_raw: Some(i(52)),
+                arp_gate_raw: Some(i(56)),
+                arp_slide: Some(b[60] != 0),
+                add_to_key: Some(b[63] != 0),
+                gate_raw: Some(i(64)),
+                key_range: Some([i(68), i(72)]),
+                layer_crossfade: Some(i(76)),
+                normalize: Some(b[80] != 0),
+                reverse_polarity: Some(b[81] != 0),
+                declick_mode: Some(b[83]),
+                crossfade: Some(u(84)),
+                trim_threshold: Some(u(88)),
+                arp_repeat: Some(i(92)),
+                stretch_time_192: Some(f32_at(96)),
+                stretch_pitch_cents: Some(i(100)),
+                stretch_multiplier_raw: Some(i(104)),
+                stretch_mode: Some(i(108)),
+                sample_start: Some(f64_at(128)),
+                sample_length: Some(f64_at(136)),
+                sample_start_offset: Some(f64_at(144)),
+                loop_follows_reverse: Some(b[156] != 0),
+            };
+        }
         let i = |o: usize| -> Option<i32> {
-            b.get(o..o + 4)
-                .and_then(|s| s.try_into().ok())
-                .map(i32::from_le_bytes)
+            (b.len() >= o + 4).then(|| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]))
         };
         let u = |o: usize| -> Option<u32> {
-            b.get(o..o + 4)
-                .and_then(|s| s.try_into().ok())
-                .map(u32::from_le_bytes)
+            (b.len() >= o + 4).then(|| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]))
         };
         let f32_at = |o: usize| -> Option<f32> {
-            b.get(o..o + 4)
-                .and_then(|s| s.try_into().ok())
-                .map(f32::from_le_bytes)
+            (b.len() >= o + 4).then(|| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]))
         };
         let f64_at = |o: usize| -> Option<f64> {
-            b.get(o..o + 8)
-                .and_then(|s| s.try_into().ok())
-                .map(f64::from_le_bytes)
+            (b.len() >= o + 8).then(|| {
+                f64::from_le_bytes([
+                    b[o],
+                    b[o + 1],
+                    b[o + 2],
+                    b[o + 3],
+                    b[o + 4],
+                    b[o + 5],
+                    b[o + 6],
+                    b[o + 7],
+                ])
+            })
         };
         let key_range = match (i(68), i(72)) {
             (Some(lo), Some(hi)) => Some([lo, hi]),

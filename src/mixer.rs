@@ -5,7 +5,6 @@ use std::sync::Arc;
 use crate::channels::RgbColor;
 use crate::error::{OpenFlpError, Result};
 use crate::plugins::PluginState;
-use crate::reader::BinaryReader;
 use crate::versions::MixerRoutingLayout;
 
 /// Place encoding base for mixer inserts and slots (`0x7000 + insert * 64 + slot`).
@@ -310,24 +309,59 @@ pub fn parse_mixer_param_records(
     let count = total.min(max_records);
 
     let mut out = Vec::with_capacity(count);
-    let mut reader = BinaryReader::new(&bytes[..count * REC]);
-    while !reader.is_eof() {
-        let Ok(head) = reader.read_u32_le("mixer param head") else {
-            break;
-        };
-        let Ok(target) = reader.read_u32_le("mixer param target") else {
-            break;
-        };
-        let Ok(value) = reader.read_i32_le("mixer param value") else {
-            break;
-        };
+    for c in bytes[..count * REC].chunks_exact(REC) {
         out.push(MixerParamRecord {
-            head,
-            target,
-            value,
+            head: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+            target: u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+            value: i32::from_le_bytes([c[8], c[9], c[10], c[11]]),
         });
     }
     (out, remainder)
+}
+
+#[inline]
+fn find_slot_mut(slots: &mut [MixerSlot], slot_idx: usize) -> Option<&mut MixerSlot> {
+    if let Some(s) = slots.get(slot_idx) {
+        if usize::from(s.index) == slot_idx {
+            return Some(&mut slots[slot_idx]);
+        }
+    }
+    slots.iter_mut().find(|s| usize::from(s.index) == slot_idx)
+}
+
+#[inline]
+fn upsert_send(
+    sends: &mut Vec<MixerSend>,
+    insert_idx: usize,
+    target: usize,
+    value: i32,
+    pre_nonempty_mask: u128,
+    seen_sends: &mut [[u64; 2]; 128],
+) {
+    let level = value as f32 / 12800.0;
+    if insert_idx < 128 && target < 128 && (pre_nonempty_mask & (1u128 << insert_idx)) == 0 {
+        let word = &mut seen_sends[insert_idx][target >> 6];
+        let bit = 1u64 << (target & 63);
+        if (*word & bit) == 0 {
+            *word |= bit;
+            sends.push(MixerSend {
+                target,
+                level_raw: value,
+                level,
+            });
+            return;
+        }
+    }
+    if let Some(existing) = sends.iter_mut().find(|s| s.target == target) {
+        existing.level_raw = value;
+        existing.level = level;
+    } else {
+        sends.push(MixerSend {
+            target,
+            level_raw: value,
+            level,
+        });
+    }
 }
 
 /// Applies parsed `MixerParamRecord`s onto `mixer.inserts` and returns optional project `main_volume` (`0x4000_0000`).
@@ -338,9 +372,17 @@ pub(crate) fn apply_mixer_param_records(
 ) -> Option<u16> {
     let mut main_volume = None;
     let is_legacy_base = mixer_place_base == 0x2000;
+    let mut pre_nonempty_mask = 0u128;
+    for (idx, ins) in mixer.inserts.iter().take(128).enumerate() {
+        if !ins.sends.is_empty() {
+            pre_nonempty_mask |= 1u128 << idx;
+        }
+    }
+    let mut seen_sends = [[0u64; 2]; 128];
 
     for &rec in records {
-        if u32::from(rec.place()) == PROJECT_PLACE && rec.param_id() == 0x0000 {
+        let place = rec.place();
+        if u32::from(place) == PROJECT_PLACE && rec.param_id() == 0x0000 {
             main_volume = Some(rec.value.clamp(0, u16::MAX as i32) as u16);
             continue;
         }
@@ -348,7 +390,7 @@ pub(crate) fn apply_mixer_param_records(
         let Some((insert_idx, slot_idx)) = rec.mixer_location_with_base(mixer_place_base) else {
             continue;
         };
-        if !is_legacy_base && u32::from(rec.place()) == PROJECT_PLACE {
+        if !is_legacy_base && u32::from(place) == PROJECT_PLACE {
             continue;
         }
         let Some(ins) = mixer.inserts.get_mut(insert_idx) else {
@@ -359,37 +401,25 @@ pub(crate) fn apply_mixer_param_records(
         let pid = rec.param_id();
         match pid {
             0x1f00 => {
-                if let Some(slot) = ins
-                    .slots
-                    .iter_mut()
-                    .find(|s| usize::from(s.index) == slot_idx)
-                {
+                if let Some(slot) = find_slot_mut(&mut ins.slots, slot_idx) {
                     slot.enabled = Some(rec.value != 0);
                 }
             }
             0x1f01 => {
-                if let Some(slot) = ins
-                    .slots
-                    .iter_mut()
-                    .find(|s| usize::from(s.index) == slot_idx)
-                {
+                if let Some(slot) = find_slot_mut(&mut ins.slots, slot_idx) {
                     slot.mix_raw = Some(rec.value);
                     slot.mix = Some((rec.value as f32 / 12800.0).clamp(0.0, 1.0));
                 }
             }
             0x1f40..=0x1fbe if is_legacy_base => {
-                let target = (pid - 0x1f40) as usize;
-                let level = rec.value as f32 / 12800.0;
-                if let Some(existing) = ins.sends.iter_mut().find(|s| s.target == target) {
-                    existing.level_raw = rec.value;
-                    existing.level = level;
-                } else {
-                    ins.sends.push(MixerSend {
-                        target,
-                        level_raw: rec.value,
-                        level,
-                    });
-                }
+                upsert_send(
+                    &mut ins.sends,
+                    insert_idx,
+                    (pid - 0x1f40) as usize,
+                    rec.value,
+                    pre_nonempty_mask,
+                    &mut seen_sends,
+                );
             }
             0x1fc0 => {
                 ins.volume_raw = Some(rec.value);
@@ -407,18 +437,14 @@ pub(crate) fn apply_mixer_param_records(
             0x1fd8..=0x1fda => ins.eq_freqs_raw[(pid - 0x1fd8) as usize] = Some(rec.value),
             0x1fe0..=0x1fe2 => ins.eq_bandwidths_raw[(pid - 0x1fe0) as usize] = Some(rec.value),
             0x2000..=0x23ff => {
-                let target = (pid - 0x2000) as usize;
-                let level = rec.value as f32 / 12800.0;
-                if let Some(existing) = ins.sends.iter_mut().find(|s| s.target == target) {
-                    existing.level_raw = rec.value;
-                    existing.level = level;
-                } else {
-                    ins.sends.push(MixerSend {
-                        target,
-                        level_raw: rec.value,
-                        level,
-                    });
-                }
+                upsert_send(
+                    &mut ins.sends,
+                    insert_idx,
+                    (pid - 0x2000) as usize,
+                    rec.value,
+                    pre_nonempty_mask,
+                    &mut seen_sends,
+                );
             }
             _ => {}
         }
@@ -429,11 +455,33 @@ pub(crate) fn apply_mixer_param_records(
 
 /// Decodes active target insert indices from a `MixerRouting` (`eid 235`) payload.
 pub fn parse_routing_targets(bytes: &[u8]) -> Vec<usize> {
-    bytes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &flag)| if flag != 0 { Some(idx) } else { None })
-        .collect()
+    if bytes.len() == 1 {
+        return if bytes[0] != 0 { vec![0] } else { Vec::new() };
+    }
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    // 16-byte SIMD-friendly zero skip (compiles to SSE2/NEON vector compare).
+    for chunk in bytes.chunks_exact(16) {
+        let arr: [u8; 16] = [
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+        ];
+        if u128::from_le_bytes(arr) != 0 {
+            for (k, &b) in arr.iter().enumerate() {
+                if b != 0 {
+                    out.push(idx + k);
+                }
+            }
+        }
+        idx += 16;
+    }
+    for &b in &bytes[idx..] {
+        if b != 0 {
+            out.push(idx);
+        }
+        idx += 1;
+    }
+    out
 }
 
 /// Extracts `param_flags` from `MixerInsertParams` (`eid 236`) when length >= 8.
@@ -590,6 +638,28 @@ mod tests {
         assert_eq!(parse_routing_targets(&[1]), vec![0]);
         assert_eq!(parse_routing_targets(&[0]), Vec::<usize>::new());
         assert_eq!(parse_routing_targets(&[0, 0, 1, 0, 1]), vec![2, 4]);
+
+        for len in 0..=135usize {
+            let mut row = vec![0u8; len];
+            if len > 0 {
+                row[0] = 1;
+            }
+            if len > 16 {
+                row[16] = 2;
+            }
+            if len > 63 {
+                row[63] = 1;
+            }
+            if len > 100 {
+                row[len - 1] = 1;
+            }
+            let expected: Vec<usize> = row
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &b)| (b != 0).then_some(i))
+                .collect();
+            assert_eq!(parse_routing_targets(&row), expected);
+        }
     }
 
     #[test]

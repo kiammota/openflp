@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use crate::mixer::MIXER_PLACE_BASE;
-use crate::reader::BinaryReader;
 
 /// Byte length of each automation point inside event `234` (`AutomationData`).
 pub const AUTOMATION_POINT_BYTES: usize = 24;
@@ -246,20 +245,11 @@ pub fn parse_automation_data(
     };
 
     let mut points = Vec::with_capacity(count);
-    let mut reader = BinaryReader::new(&body[..count * AUTOMATION_POINT_BYTES]);
-    while !reader.is_eof() {
-        let Ok(position_delta) = reader.read_f64_le("automation point position") else {
-            break;
-        };
-        let Ok(value) = reader.read_f64_le("automation point value") else {
-            break;
-        };
-        let Ok(tension) = reader.read_f32_le("automation point tension") else {
-            break;
-        };
-        let Ok(mode_word) = reader.read_u32_le("automation point mode") else {
-            break;
-        };
+    for c in body[..count * AUTOMATION_POINT_BYTES].chunks_exact(AUTOMATION_POINT_BYTES) {
+        let position_delta = f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let value = f64::from_le_bytes([c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]]);
+        let tension = f32::from_le_bytes([c[16], c[17], c[18], c[19]]);
+        let mode_word = u32::from_le_bytes([c[20], c[21], c[22], c[23]]);
         let mode_raw = mode_word & 0xFF;
         let flag = ((mode_word >> 24) & 0xFF) as u8;
         points.push(AutomationPoint {
@@ -621,17 +611,10 @@ pub fn parse_init_controls_with_base(
     let remainder = bytes.len() % REC;
     let count = total.min(max_records);
     let mut out = Vec::with_capacity(count);
-    let mut reader = BinaryReader::new(&bytes[..count * REC]);
-    while !reader.is_eof() {
-        let Ok(head) = reader.read_u32_le("init control head") else {
-            break;
-        };
-        let Ok(control_id) = reader.read_u32_le("init control id") else {
-            break;
-        };
-        let Ok(raw_value) = reader.read_i32_le("init control value") else {
-            break;
-        };
+    for c in bytes[..count * REC].chunks_exact(REC) {
+        let head = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        let control_id = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+        let raw_value = i32::from_le_bytes([c[8], c[9], c[10], c[11]]);
         out.push(InitControlEntry {
             head,
             control_id,

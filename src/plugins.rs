@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::reader::{decode_ansi_string, BinaryReader};
+use crate::reader::decode_ansi_string;
 
 /// High-level classification of an FL Studio generator or effect plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,16 +54,42 @@ pub struct PluginState {
 }
 
 impl PluginState {
-    /// Builds a `PluginState` from an optional event `201` name and optional event `213` raw blob.
-    pub fn from_raw(name: Option<String>, state: Option<Arc<[u8]>>) -> Self {
-        let name_str = name.unwrap_or_default();
-        let kind = if name_str.is_empty() {
+    #[inline]
+    pub(crate) fn classify_name(name: &str) -> PluginKind {
+        if name.is_empty() {
             PluginKind::Unspecified
-        } else if name_str == "Fruity Wrapper" {
+        } else if name == "Fruity Wrapper" {
             PluginKind::FruityWrapper
         } else {
             PluginKind::Native
+        }
+    }
+
+    pub(crate) fn set_name_in_place(&mut self, name: String) {
+        self.kind = Self::classify_name(&name);
+        self.name = name;
+        if self.kind == PluginKind::FruityWrapper {
+            if self.wrapper.is_none() {
+                self.wrapper = self.state.as_deref().and_then(parse_fruity_wrapper_info);
+            }
+        } else {
+            self.wrapper = None;
+        }
+    }
+
+    pub(crate) fn set_state_in_place(&mut self, state: Arc<[u8]>) {
+        self.wrapper = if self.kind == PluginKind::FruityWrapper {
+            parse_fruity_wrapper_info(&state)
+        } else {
+            None
         };
+        self.state = Some(state);
+    }
+
+    /// Builds a `PluginState` from an optional event `201` name and optional event `213` raw blob.
+    pub fn from_raw(name: Option<String>, state: Option<Arc<[u8]>>) -> Self {
+        let name_str = name.unwrap_or_default();
+        let kind = Self::classify_name(&name_str);
 
         let wrapper = match (kind, state.as_deref()) {
             (PluginKind::FruityWrapper, Some(bytes)) => parse_fruity_wrapper_info(bytes),
@@ -106,26 +132,37 @@ pub fn parse_fruity_wrapper_info(bytes: &[u8]) -> Option<FruityWrapperInfo> {
     if bytes.len() < 16 {
         return None;
     }
-    let mut reader = BinaryReader::new(bytes);
-    let wrapper_version = reader.read_u32_le("wrapper version").ok()?;
+    let wrapper_version = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     // Observed modern Fruity Wrapper format starts with small integer versions (e.g., 1..=32).
     if wrapper_version == 0 || wrapper_version > 64 {
         return None;
     }
 
+    let mut pos = 4usize;
     let mut wrapped_name = None;
     let mut wrapped_path = None;
     let mut plugin_uid = None;
-    let mut subchunks = Vec::new();
+    let mut subchunks = Vec::with_capacity(8);
 
-    while reader.remaining() >= 12 {
-        let tag = reader.read_u32_le("wrapper chunk tag").ok()?;
-        let len_u64 = reader.read_u64_le("wrapper chunk len").ok()?;
+    while pos + 12 <= bytes.len() {
+        let tag = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+        let len_u64 = u64::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+            bytes[pos + 8],
+            bytes[pos + 9],
+            bytes[pos + 10],
+            bytes[pos + 11],
+        ]);
+        pos += 12;
         let len = usize::try_from(len_u64).ok()?;
-        if len > reader.remaining() {
+        if len > bytes.len() - pos {
             break;
         }
-        let payload = reader.read_bytes(len, "wrapper chunk payload").ok()?;
+        let payload = &bytes[pos..pos + len];
+        pos += len;
         subchunks.push((tag, len));
 
         match tag {
@@ -136,16 +173,14 @@ pub fn parse_fruity_wrapper_info(bytes: &[u8]) -> Option<FruityWrapperInfo> {
             }
             54 => {
                 let (decoded, _) = decode_ansi_string(payload);
-                let trimmed = decoded.trim_end_matches('\0').to_string();
-                if !trimmed.is_empty() {
-                    wrapped_name = Some(trimmed);
+                if !decoded.is_empty() {
+                    wrapped_name = Some(decoded);
                 }
             }
             55 => {
                 let (decoded, _) = decode_ansi_string(payload);
-                let trimmed = decoded.trim_end_matches('\0').to_string();
-                if !trimmed.is_empty() {
-                    wrapped_path = Some(trimmed);
+                if !decoded.is_empty() {
+                    wrapped_path = Some(decoded);
                 }
             }
             _ => {}
@@ -163,16 +198,6 @@ pub fn parse_fruity_wrapper_info(bytes: &[u8]) -> Option<FruityWrapperInfo> {
         plugin_uid,
         subchunks,
     })
-}
-
-trait ReadU64Ext {
-    fn read_u64_le(&mut self, context: &'static str) -> crate::error::Result<u64>;
-}
-
-impl<'a> ReadU64Ext for BinaryReader<'a> {
-    fn read_u64_le(&mut self, context: &'static str) -> crate::error::Result<u64> {
-        Ok(u64::from_le_bytes(self.read_array::<8>(context)?))
-    }
 }
 
 #[cfg(test)]
