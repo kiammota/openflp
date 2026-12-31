@@ -1,10 +1,10 @@
 //! Raw FLP event IDs, wire-level payloads, and low-level event stream parsing.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::container::ParseLimits;
 use crate::error::{OpenFlpError, Result};
-use crate::reader::{decode_ansi_string, BinaryReader};
+use crate::reader::{decode_ansi_string, minimal_varint_len};
 use crate::versions::{FlVersion, FormatProfile};
 
 /// Known FLP event IDs cataloged across FL Studio 10 through 2026.1.
@@ -285,8 +285,7 @@ pub enum KnownEvent {
 }
 
 impl KnownEvent {
-    /// Looks up a known semantic meaning for a raw event byte ID.
-    pub const fn from_u8(id: u8) -> Option<Self> {
+    const fn from_u8_match(id: u8) -> Option<Self> {
         match id {
             0 => Some(Self::ChannelEnabled),
             9 => Some(Self::LoopActive),
@@ -423,7 +422,23 @@ impl KnownEvent {
             _ => None,
         }
     }
+
+    /// Looks up a known semantic meaning for a raw event byte ID in O(1) via compile-time LUT.
+    #[inline]
+    pub const fn from_u8(id: u8) -> Option<Self> {
+        KNOWN_EVENT_TABLE[id as usize]
+    }
 }
+
+const KNOWN_EVENT_TABLE: [Option<KnownEvent>; 256] = {
+    let mut table = [None; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = KnownEvent::from_u8_match(i as u8);
+        i += 1;
+    }
+    table
+};
 
 /// Wire category implied by the event ID range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -582,6 +597,124 @@ pub struct ParsedEventStream {
     pub events: Vec<RawEvent>,
 }
 
+static EMPTY_ARC_BYTES: OnceLock<Arc<[u8]>> = OnceLock::new();
+
+#[inline]
+fn empty_arc_bytes() -> Arc<[u8]> {
+    Arc::clone(EMPTY_ARC_BYTES.get_or_init(|| Arc::from(&[][..])))
+}
+
+#[inline]
+fn hash_small_blob(slice: &[u8]) -> usize {
+    let len = slice.len();
+    let head = if len >= 4 {
+        u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])
+    } else {
+        u32::from(slice[0]) | (u32::from(slice[len >> 1]) << 8) | (u32::from(slice[len - 1]) << 16)
+    };
+    let tail = if len >= 8 {
+        u32::from_le_bytes([
+            slice[len - 4],
+            slice[len - 3],
+            slice[len - 2],
+            slice[len - 1],
+        ])
+    } else {
+        head
+    };
+    let mid = slice[len >> 1];
+    let mut h = (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= u64::from(head) | (u64::from(tail) << 32) ^ (u64::from(mid) << 17);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((h ^ (h >> 27)) as usize) & 63
+}
+
+#[inline]
+fn intern_arc_bytes(
+    slice: &[u8],
+    cache: &mut [Option<Arc<[u8]>>; 64],
+    use_cache: bool,
+) -> Arc<[u8]> {
+    if slice.is_empty() {
+        return empty_arc_bytes();
+    }
+    if use_cache && slice.len() <= 256 {
+        let slot = hash_small_blob(slice);
+        if let Some(existing) = &cache[slot] {
+            if existing.as_ref() == slice {
+                return Arc::clone(existing);
+            }
+        }
+        let arc: Arc<[u8]> = Arc::from(slice);
+        cache[slot] = Some(Arc::clone(&arc));
+        return arc;
+    }
+    Arc::from(slice)
+}
+
+#[inline]
+fn read_varint_with_raw_fast(
+    data: &[u8],
+    pos: &mut usize,
+    base_offset: usize,
+    preserve_raw: bool,
+) -> Result<(usize, Option<Box<[u8]>>)> {
+    let start_pos = *pos;
+    if start_pos >= data.len() {
+        return Err(OpenFlpError::UnexpectedEof {
+            context: "varint length",
+            offset: base_offset + start_pos,
+            needed: 1,
+            available: 0,
+        });
+    }
+    let first = data[start_pos];
+    if first < 0x80 {
+        *pos = start_pos + 1;
+        return Ok((usize::from(first), None));
+    }
+
+    let start_offset = base_offset + start_pos;
+    let mut value: u64 = 0;
+    let mut shift = 0u32;
+    for i in 0..5 {
+        let cur = *pos;
+        if cur >= data.len() {
+            return Err(OpenFlpError::UnexpectedEof {
+                context: "varint length",
+                offset: base_offset + cur,
+                needed: 1,
+                available: 0,
+            });
+        }
+        let byte = data[cur];
+        *pos = cur + 1;
+        if i == 4 && (byte & 0xF0) != 0 {
+            return Err(OpenFlpError::InvalidVarint {
+                offset: start_offset,
+            });
+        }
+        value |= u64::from(byte & 0x7F) << shift;
+        if (byte & 0x80) == 0 {
+            let len = usize::try_from(value).map_err(|_| OpenFlpError::InvalidVarint {
+                offset: start_offset,
+            })?;
+            let consumed = *pos - start_pos;
+            let raw = if preserve_raw && consumed != minimal_varint_len(len) {
+                Some(Box::from(&data[start_pos..*pos]))
+            } else {
+                None
+            };
+            return Ok((len, raw));
+        }
+        shift += 7;
+    }
+    Err(OpenFlpError::InvalidVarint {
+        offset: start_offset,
+    })
+}
+
 /// Parses all raw events from an `FLdt` payload slice.
 ///
 /// Honors `limits` before every allocation and automatically adapts event `172` (`0xAC`)
@@ -592,38 +725,118 @@ pub fn parse_event_stream(
     limits: &ParseLimits,
     version_override: Option<&FlVersion>,
 ) -> Result<ParsedEventStream> {
-    let mut reader = BinaryReader::with_base_offset(data_payload, data_offset);
-    let mut events = Vec::new();
+    let est_cap = (data_payload.len() / 256)
+        .clamp(32, 256)
+        .min(limits.max_events);
+    let mut events = Vec::with_capacity(est_cap);
     let mut detected_version: Option<FlVersion> = version_override.cloned();
     let mut profile = FormatProfile::for_version(detected_version.as_ref());
+    let mut event_172_bytes = profile.event_172_bytes;
 
-    while !reader.is_eof() {
-        if events.len() >= limits.max_events {
+    // Minimum valid FLP event is 2 bytes (1B id + >=1B payload/varint), so when
+    // data_payload.len().div_ceil(2) <= limits.max_events, max_events cannot be exceeded.
+    let check_max_events = data_payload.len().div_ceil(2) > limits.max_events;
+    let use_cache = data_payload.len() >= 1024;
+    let mut cache: [Option<Arc<[u8]>>; 64] = [const { None }; 64];
+
+    let data = data_payload;
+    let len_total = data.len();
+    let mut pos = 0usize;
+
+    while pos < len_total {
+        if check_max_events && events.len() >= limits.max_events {
             return Err(OpenFlpError::LimitExceeded {
                 limit: "max_events",
                 actual: events.len() + 1,
                 max: limits.max_events,
-                offset: reader.offset(),
+                offset: data_offset + pos,
             });
         }
 
-        let event_offset = reader.offset();
-        let id = reader.read_u8("event id")?;
+        let event_offset = data_offset + pos;
+        let id = data[pos];
+        pos += 1;
 
         let mut raw_varint = None;
         let payload = match id {
-            0..=63 => EventPayload::Byte(reader.read_u8("byte event payload")?),
-            64..=127 => EventPayload::Word(reader.read_u16_le("word event payload")?),
+            0..=63 => {
+                if pos >= len_total {
+                    return Err(OpenFlpError::UnexpectedEof {
+                        context: "byte event payload",
+                        offset: data_offset + pos,
+                        needed: 1,
+                        available: 0,
+                    });
+                }
+                let b = data[pos];
+                pos += 1;
+                EventPayload::Byte(b)
+            }
+            64..=127 => {
+                let avail = len_total - pos;
+                if avail < 2 {
+                    return Err(OpenFlpError::UnexpectedEof {
+                        context: "word event payload",
+                        offset: data_offset + pos,
+                        needed: 2,
+                        available: avail,
+                    });
+                }
+                let w = u16::from_le_bytes([data[pos], data[pos + 1]]);
+                pos += 2;
+                EventPayload::Word(w)
+            }
             172 => {
-                if profile.event_172_bytes == 3 {
-                    EventPayload::ThreeBytes(reader.read_array::<3>("event 172 (3-byte) payload")?)
+                if event_172_bytes == 3 {
+                    let avail = len_total - pos;
+                    if avail < 3 {
+                        return Err(OpenFlpError::UnexpectedEof {
+                            context: "event 172 (3-byte) payload",
+                            offset: data_offset + pos,
+                            needed: 3,
+                            available: avail,
+                        });
+                    }
+                    let arr = [data[pos], data[pos + 1], data[pos + 2]];
+                    pos += 3;
+                    EventPayload::ThreeBytes(arr)
                 } else {
-                    EventPayload::DWord(reader.read_u32_le("event 172 (4-byte) payload")?)
+                    let avail = len_total - pos;
+                    if avail < 4 {
+                        return Err(OpenFlpError::UnexpectedEof {
+                            context: "event 172 (4-byte) payload",
+                            offset: data_offset + pos,
+                            needed: 4,
+                            available: avail,
+                        });
+                    }
+                    let d = u32::from_le_bytes([
+                        data[pos],
+                        data[pos + 1],
+                        data[pos + 2],
+                        data[pos + 3],
+                    ]);
+                    pos += 4;
+                    EventPayload::DWord(d)
                 }
             }
-            128..=191 => EventPayload::DWord(reader.read_u32_le("dword event payload")?),
+            128..=191 => {
+                let avail = len_total - pos;
+                if avail < 4 {
+                    return Err(OpenFlpError::UnexpectedEof {
+                        context: "dword event payload",
+                        offset: data_offset + pos,
+                        needed: 4,
+                        available: avail,
+                    });
+                }
+                let d =
+                    u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+                pos += 4;
+                EventPayload::DWord(d)
+            }
             192..=255 => {
-                let (len, prefix) = reader.read_varint_with_raw()?;
+                let (len, prefix) = read_varint_with_raw_fast(data, &mut pos, data_offset, true)?;
                 raw_varint = prefix;
                 if len > limits.max_event_payload_bytes {
                     return Err(OpenFlpError::LimitExceeded {
@@ -633,26 +846,27 @@ pub fn parse_event_stream(
                         offset: event_offset,
                     });
                 }
-                let slice = reader
-                    .read_bytes(len, "variable-length event payload")
-                    .map_err(|err| match err {
-                        OpenFlpError::UnexpectedEof { .. } => OpenFlpError::StreamMisaligned {
-                            event_id: id,
-                            offset: event_offset,
-                            context: "variable-length payload extends past FLdt end",
-                        },
-                        other => other,
-                    })?;
+                let avail = len_total - pos;
+                if avail < len {
+                    return Err(OpenFlpError::StreamMisaligned {
+                        event_id: id,
+                        offset: event_offset,
+                        context: "variable-length payload extends past FLdt end",
+                    });
+                }
+                let slice = &data[pos..pos + len];
+                pos += len;
 
                 if id == 199 && detected_version.is_none() {
                     let (ver_str, _) = decode_ansi_string(slice);
                     if let Some(parsed) = FlVersion::parse(&ver_str) {
                         profile = FormatProfile::for_version(Some(&parsed));
+                        event_172_bytes = profile.event_172_bytes;
                         detected_version = Some(parsed);
                     }
                 }
 
-                EventPayload::Bytes(Arc::from(slice))
+                EventPayload::Bytes(intern_arc_bytes(slice, &mut cache, use_cache))
             }
         };
 
@@ -674,7 +888,9 @@ pub fn parse_event_stream(
 
 /// Zero-allocation streaming iterator over raw events in an `FLdt` payload.
 pub struct EventIter<'a> {
-    reader: BinaryReader<'a>,
+    data: &'a [u8],
+    pos: usize,
+    base_offset: usize,
     index: usize,
     event_172_bytes: usize,
     auto_detect_version: bool,
@@ -684,7 +900,9 @@ impl<'a> EventIter<'a> {
     /// Creates a new zero-copy iterator over `data_payload` starting at `data_offset`.
     pub fn new(data_payload: &'a [u8], data_offset: usize, profile: Option<FormatProfile>) -> Self {
         Self {
-            reader: BinaryReader::with_base_offset(data_payload, data_offset),
+            data: data_payload,
+            pos: 0,
+            base_offset: data_offset,
             index: 0,
             event_172_bytes: profile.map(|p| p.event_172_bytes).unwrap_or(4),
             auto_detect_version: profile.is_none(),
@@ -695,55 +913,58 @@ impl<'a> EventIter<'a> {
 impl<'a> Iterator for EventIter<'a> {
     type Item = Result<RawEventRef<'a>>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.reader.is_eof() {
+        let len_total = self.data.len();
+        if self.pos >= len_total {
             return None;
         }
-        let offset = self.reader.offset();
-        let id = match self.reader.read_u8("event id") {
-            Ok(v) => v,
-            Err(e) => return Some(Err(e)),
-        };
+        let offset = self.base_offset + self.pos;
+        let id = self.data[self.pos];
+        self.pos += 1;
 
-        let payload_res = match id {
-            0..=63 => self.reader.read_bytes(1, "byte event payload"),
-            64..=127 => self.reader.read_bytes(2, "word event payload"),
-            172 => self
-                .reader
-                .read_bytes(self.event_172_bytes, "event 172 payload"),
-            128..=191 => self.reader.read_bytes(4, "dword event payload"),
-            192..=255 => match self.reader.read_varint() {
-                Ok(len) => {
-                    let slice_res = self.reader.read_bytes(len, "variable event payload");
-                    if let Ok(slice) = slice_res {
-                        if self.auto_detect_version && id == 199 {
-                            let (ver_str, _) = decode_ansi_string(slice);
-                            if let Some(parsed) = FlVersion::parse(&ver_str) {
-                                self.event_172_bytes =
-                                    FormatProfile::for_version(Some(&parsed)).event_172_bytes;
-                            }
-                            self.auto_detect_version = false;
-                        }
-                    }
-                    slice_res
+        let need_and_ctx = match id {
+            0..=63 => (1usize, "byte event payload"),
+            64..=127 => (2usize, "word event payload"),
+            172 => (self.event_172_bytes, "event 172 payload"),
+            128..=191 => (4usize, "dword event payload"),
+            192..=255 => {
+                match read_varint_with_raw_fast(self.data, &mut self.pos, self.base_offset, false) {
+                    Ok((len, _)) => (len, "variable event payload"),
+                    Err(e) => return Some(Err(e)),
                 }
-                Err(e) => return Some(Err(e)),
-            },
+            }
         };
 
-        match payload_res {
-            Ok(payload) => {
-                let item = RawEventRef {
-                    index: self.index,
-                    offset,
-                    id,
-                    payload,
-                };
-                self.index += 1;
-                Some(Ok(item))
-            }
-            Err(e) => Some(Err(e)),
+        let (need, ctx) = need_and_ctx;
+        let avail = len_total - self.pos;
+        if avail < need {
+            return Some(Err(OpenFlpError::UnexpectedEof {
+                context: ctx,
+                offset: self.base_offset + self.pos,
+                needed: need,
+                available: avail,
+            }));
         }
+        let payload = &self.data[self.pos..self.pos + need];
+        self.pos += need;
+
+        if self.auto_detect_version && id == 199 {
+            let (ver_str, _) = decode_ansi_string(payload);
+            if let Some(parsed) = FlVersion::parse(&ver_str) {
+                self.event_172_bytes = FormatProfile::for_version(Some(&parsed)).event_172_bytes;
+            }
+            self.auto_detect_version = false;
+        }
+
+        let item = RawEventRef {
+            index: self.index,
+            offset,
+            id,
+            payload,
+        };
+        self.index += 1;
+        Some(Ok(item))
     }
 }
 

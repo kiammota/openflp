@@ -159,7 +159,23 @@ impl<'a> BinaryReader<'a> {
     #[inline]
     pub fn read_varint_with_raw(&mut self) -> Result<(usize, Option<Box<[u8]>>)> {
         let start_offset = self.offset();
+        let data = self.data;
         let start_pos = self.pos;
+        if start_pos < data.len() {
+            let first = data[start_pos];
+            if first < 0x80 {
+                self.pos = start_pos + 1;
+                return Ok((usize::from(first), None));
+            }
+        } else {
+            return Err(OpenFlpError::UnexpectedEof {
+                context: "varint length",
+                offset: start_offset,
+                needed: 1,
+                available: 0,
+            });
+        }
+
         let mut value: u64 = 0;
         let mut shift = 0u32;
 
@@ -303,13 +319,47 @@ pub fn decode_flp_string(bytes: &[u8], encoding: StringEncoding) -> (String, boo
 
 /// Decodes an ASCII/Windows-1252 null-terminated string.
 pub fn decode_ansi_string(bytes: &[u8]) -> (String, bool) {
-    let trimmed = match bytes.iter().position(|&b| b == 0) {
-        Some(idx) => &bytes[..idx],
-        None => bytes,
-    };
-    if trimmed.is_ascii() {
-        return (String::from_utf8_lossy(trimmed).into_owned(), false);
+    // Single-pass 16-byte vectorizable scan for either NUL (0x00) or non-ASCII (>= 0x80).
+    let mut pos = 0usize;
+    let mut all_ascii = true;
+    while pos + 16 <= bytes.len() {
+        let blk = &bytes[pos..pos + 16];
+        let mut ok = true;
+        for &b in blk {
+            ok &= b.wrapping_sub(1) < 0x7F;
+        }
+        if !ok {
+            break;
+        }
+        pos += 16;
     }
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == 0 {
+            break;
+        }
+        if b >= 0x80 {
+            all_ascii = false;
+            break;
+        }
+        pos += 1;
+    }
+
+    if all_ascii {
+        if pos == 0 {
+            return (String::new(), false);
+        }
+        return (
+            String::from_utf8(bytes[..pos].to_vec()).unwrap_or_default(),
+            false,
+        );
+    }
+
+    let end = match bytes[pos..].iter().position(|&b| b == 0) {
+        Some(rel) => pos + rel,
+        None => bytes.len(),
+    };
+    let trimmed = &bytes[..end];
     // Windows-1252 / Latin-1 fallback preserving characters cleanly without panicking.
     let mut out = String::with_capacity(trimmed.len());
     let mut lossy = false;
@@ -328,19 +378,77 @@ pub fn decode_utf16_or_fallback(bytes: &[u8]) -> (String, bool) {
     if bytes.is_empty() {
         return (String::new(), false);
     }
-    let mut units = Vec::with_capacity(bytes.len() / 2);
     let even_len = bytes.len() & !1;
-    let mut lossy = even_len != bytes.len();
+    let lossy_odd = even_len != bytes.len();
+    let even = &bytes[..even_len];
 
-    for chunk in bytes[..even_len].chunks_exact(2) {
-        let code = u16::from_le_bytes([chunk[0], chunk[1]]);
-        if code == 0 {
+    // 16-byte (8 code unit) SIMD-friendly scan: unit is non-zero ASCII iff `u.wrapping_sub(1) < 0x007F`.
+    let mut pos = 0usize;
+    let mut all_ascii = true;
+    while pos + 16 <= even_len {
+        let blk = &even[pos..pos + 16];
+        let mut ok = true;
+        let mut j = 0;
+        while j < 16 {
+            let u = u16::from_le_bytes([blk[j], blk[j + 1]]);
+            ok &= u.wrapping_sub(1) < 0x007F;
+            j += 2;
+        }
+        if !ok {
             break;
         }
-        units.push(code);
+        pos += 16;
+    }
+    while pos < even_len {
+        let u = u16::from_le_bytes([even[pos], even[pos + 1]]);
+        if u == 0 {
+            break;
+        }
+        if u >= 0x80 {
+            all_ascii = false;
+            break;
+        }
+        pos += 2;
     }
 
-    let mut out = String::with_capacity(units.len());
+    if all_ascii {
+        let char_len = pos / 2;
+        if char_len == 0 {
+            return (String::new(), lossy_odd);
+        }
+        let ascii_bytes = &even[..pos];
+        let mut buf = vec![0u8; char_len];
+        for (dst, src) in buf.chunks_exact_mut(8).zip(ascii_bytes.chunks_exact(16)) {
+            dst[0] = src[0];
+            dst[1] = src[2];
+            dst[2] = src[4];
+            dst[3] = src[6];
+            dst[4] = src[8];
+            dst[5] = src[10];
+            dst[6] = src[12];
+            dst[7] = src[14];
+        }
+        let tail_dst = &mut buf[char_len & !7..];
+        let tail_src = &ascii_bytes[ascii_bytes.len() & !15..];
+        for (d, s) in tail_dst.iter_mut().zip(tail_src.chunks_exact(2)) {
+            *d = s[0];
+        }
+        return (String::from_utf8(buf).unwrap_or_default(), lossy_odd);
+    }
+
+    // Unicode fallback directly over chunks_exact(2), avoiding any intermediate Vec<u16>.
+    let mut end = pos;
+    while end < even_len {
+        if even[end] == 0 && even[end + 1] == 0 {
+            break;
+        }
+        end += 2;
+    }
+    let mut out = String::with_capacity(end / 2);
+    let mut lossy = lossy_odd;
+    let units = even[..end]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
     for res in char::decode_utf16(units) {
         match res {
             Ok(ch) => out.push(ch),
@@ -432,5 +540,93 @@ mod tests {
         let (s2, lossy2) = decode_flp_string(&utf16, StringEncoding::Utf16Le);
         assert_eq!(s2, "Sérum");
         assert!(!lossy2);
+    }
+
+    #[test]
+    fn simd_string_decoders_match_scalar_across_lengths_and_boundaries() {
+        let ref_ansi = |bytes: &[u8]| -> (String, bool) {
+            let trimmed = match bytes.iter().position(|&b| b == 0) {
+                Some(idx) => &bytes[..idx],
+                None => bytes,
+            };
+            let mut out = String::with_capacity(trimmed.len());
+            let mut lossy = false;
+            for &b in trimmed {
+                if b < 0x80 {
+                    out.push(b as char);
+                } else {
+                    out.push(cp1252_to_char(b, &mut lossy));
+                }
+            }
+            (out, lossy)
+        };
+
+        let ref_utf16 = |bytes: &[u8]| -> (String, bool) {
+            if bytes.is_empty() {
+                return (String::new(), false);
+            }
+            let even_len = bytes.len() & !1;
+            let mut lossy = even_len != bytes.len();
+            let mut units = Vec::with_capacity(even_len / 2);
+            for c in bytes[..even_len].chunks_exact(2) {
+                let u = u16::from_le_bytes([c[0], c[1]]);
+                if u == 0 {
+                    break;
+                }
+                units.push(u);
+            }
+            let mut out = String::new();
+            for r in char::decode_utf16(units) {
+                match r {
+                    Ok(ch) => out.push(ch),
+                    Err(_) => {
+                        lossy = true;
+                        out.push('\u{FFFD}');
+                    }
+                }
+            }
+            (out, lossy)
+        };
+
+        // Sweep lengths 0..=48 across pure ASCII, embedded NUL, CP1252, Unicode, surrogates, and odd tails.
+        for len in 0..=48usize {
+            let mut ascii_nul: Vec<u8> = (0..len).map(|i| b'a' + (i as u8 % 26)).collect();
+            assert_eq!(decode_ansi_string(&ascii_nul), ref_ansi(&ascii_nul));
+            ascii_nul.push(0);
+            ascii_nul.extend_from_slice(b"ignored_tail");
+            assert_eq!(decode_ansi_string(&ascii_nul), ref_ansi(&ascii_nul));
+
+            let mut cp1252 = ascii_nul.clone();
+            if len > 0 {
+                cp1252[len - 1] = 0x80; // Euro sign
+            }
+            assert_eq!(decode_ansi_string(&cp1252), ref_ansi(&cp1252));
+            if len > 0 {
+                cp1252[len - 1] = 0x81; // Unmapped CP1252 (lossy)
+                assert_eq!(decode_ansi_string(&cp1252), ref_ansi(&cp1252));
+            }
+        }
+
+        for chars in 0..=40usize {
+            let mut u16_ascii = Vec::with_capacity((chars + 2) * 2);
+            for i in 0..chars {
+                u16_ascii.extend_from_slice(&(u16::from(b'A') + (i as u16 % 26)).to_le_bytes());
+            }
+            assert_eq!(decode_utf16_or_fallback(&u16_ascii), ref_utf16(&u16_ascii));
+
+            let mut with_nul = u16_ascii.clone();
+            with_nul.extend_from_slice(&[0, 0, b'Z', 0]);
+            assert_eq!(decode_utf16_or_fallback(&with_nul), ref_utf16(&with_nul));
+
+            let mut odd = with_nul.clone();
+            odd.push(0xAA);
+            assert_eq!(decode_utf16_or_fallback(&odd), ref_utf16(&odd));
+
+            let mut non_ascii = u16_ascii.clone();
+            non_ascii.extend_from_slice(&0x00E9u16.to_le_bytes()); // é
+            non_ascii.extend_from_slice(&0xD800u16.to_le_bytes()); // lone surrogate -> lossy
+            non_ascii.extend_from_slice(&0u16.to_le_bytes());
+            assert_eq!(decode_utf16_or_fallback(&non_ascii), ref_utf16(&non_ascii));
+        }
     }
 }
