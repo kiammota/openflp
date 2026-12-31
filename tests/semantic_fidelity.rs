@@ -510,6 +510,12 @@ fn decodes_legacy_0x2000_automation_remote_and_init_targets_plus_ilshared_macro(
 fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
     let mut w = FlpWriter::new(192, 0);
     w.ansi(199, "26.2.0");
+    w.u16(64, 0);
+    w.u8(21, 0);
+    w.u32(155, 17);
+    w.u32(128, 0xff332211);
+    w.var(221, &[0, 0, 0, 0, 20, 0, 0, 0, 0]);
+    w.u8(51, 0);
     w.u16(103, 2);
     w.u8(42, 0);
     w.var(236, &[0; 12]);
@@ -521,6 +527,8 @@ fn mixer_headers_belong_to_the_insert_following_the_previous_routing() {
     w.var(235, &[1, 0]);
 
     let project = Project::from_bytes(&w.finish()).unwrap();
+    assert_eq!(project.channels[0].color.unwrap().raw, 0xff332211);
+    assert_eq!(project.channels[0].polyphony.unwrap().slide_time, 20);
     assert_eq!(project.mixer.inserts.len(), 2);
     assert_eq!(project.mixer.inserts[0].name, None);
     assert_eq!(project.mixer.inserts[0].routed_to, vec![1]);

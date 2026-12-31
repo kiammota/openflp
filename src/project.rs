@@ -968,6 +968,7 @@ struct SemanticInterpreter {
     next_mixer_insert: usize,
     mixer_header_pending: bool,
     mixer_headers_before_params: bool,
+    mixer_parameter_count: usize,
     saw_mixer_slot_index: bool,
     mixer_post_slot_98: bool,
     pending_mixer_slot: Option<usize>,
@@ -1014,6 +1015,7 @@ impl SemanticInterpreter {
             next_mixer_insert: 0,
             mixer_header_pending: false,
             mixer_headers_before_params: false,
+            mixer_parameter_count: 0,
             saw_mixer_slot_index: false,
             mixer_post_slot_98: false,
             pending_mixer_slot: None,
@@ -1142,7 +1144,7 @@ impl SemanticInterpreter {
         let first_flags = raw_events.iter().position(|event| event.id == 42);
         self.mixer_headers_before_params =
             matches!((first_flags, first_params), (Some(flags), Some(params)) if flags < params);
-        self.mixer_header_pending = self.mixer_headers_before_params;
+        self.mixer_parameter_count = raw_events.iter().filter(|event| event.id == 236).count();
         for ev in raw_events {
             self.process_event(ev);
         }
@@ -1234,6 +1236,7 @@ impl SemanticInterpreter {
         // Insert headers precede their parameter record. Routing ends the previous
         // insert, so header fields following it belong to the next insert.
         if self.mixer_header_pending
+            && self.next_mixer_insert < self.mixer_parameter_count
             && matches!(
                 ev.id,
                 42 | 49 | 95 | 147 | 149 | 154 | 155 | 165 | 166 | 204
