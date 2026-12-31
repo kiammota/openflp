@@ -146,6 +146,73 @@ fn single_field_edit_preserves_other_fields_unknown_events_and_opaque_plugins() 
 }
 
 #[test]
+fn duplicate_pattern_index_blocks_preserve_uncataloged_pattern_metadata() {
+    // FL 25/26 emits `eid 65` twice for the same pattern index: notes block first,
+    // followed by metadata (`193`, `150`, `157`, `158`, `52`, `171`, `252`, `253`).
+    let mut events = Vec::new();
+    let ver = b"26.1.7.5654\0";
+    events.extend_from_slice(&[199, ver.len() as u8]);
+    events.extend_from_slice(ver);
+    events.extend_from_slice(&[172, 0x00, 0x01, 0x00]);
+    events.push(156);
+    events.extend_from_slice(&130_000u32.to_le_bytes());
+
+    // First block for Pattern 2 (note block)
+    events.push(65);
+    events.extend_from_slice(&2u16.to_le_bytes());
+    let mut note = [0u8; 24];
+    note[4..6].copy_from_slice(&0x4000u16.to_le_bytes());
+    note[8..12].copy_from_slice(&48u32.to_le_bytes());
+    note[12..16].copy_from_slice(&60i32.to_le_bytes());
+    note[21] = 100;
+    events.extend_from_slice(&[224, 24]);
+    events.extend_from_slice(&note);
+
+    // Second block for Pattern 2 (name + color + 6 uncataloged FL 25/26 pattern events)
+    events.push(65);
+    events.extend_from_slice(&2u16.to_le_bytes());
+    let pat_name: Vec<u8> = "LeadPat\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    events.extend_from_slice(&[193, pat_name.len() as u8]);
+    events.extend_from_slice(&pat_name);
+    events.push(157);
+    events.extend_from_slice(&u32::MAX.to_le_bytes());
+    events.push(158);
+    events.extend_from_slice(&u32::MAX.to_le_bytes());
+    events.extend_from_slice(&[52, 0]);
+    events.push(171);
+    events.extend_from_slice(&0u32.to_le_bytes());
+    events.extend_from_slice(&[252, 2, 0, 0]);
+    events.extend_from_slice(&[253, 4, 1, 2, 3, 4]);
+    events.extend_from_slice(&[47, 0]);
+
+    let mut orig = Vec::new();
+    orig.extend_from_slice(b"FLhd");
+    orig.extend_from_slice(&6u32.to_le_bytes());
+    orig.extend_from_slice(&0i16.to_le_bytes());
+    orig.extend_from_slice(&1u16.to_le_bytes());
+    orig.extend_from_slice(&96u16.to_le_bytes());
+    orig.extend_from_slice(b"FLdt");
+    orig.extend_from_slice(&(events.len() as u32).to_le_bytes());
+    orig.extend_from_slice(&events);
+
+    let mut project = Project::from_bytes(&orig).unwrap();
+    assert_eq!(project.unknown_events.len(), 6);
+    assert_eq!(project.patterns.len(), 2);
+
+    // Edit note velocity inside the first block for pattern index 2
+    project.patterns[0].notes[0].velocity = 112;
+    let edited = project.to_bytes().unwrap();
+    let reparsed = Project::from_bytes(&edited).unwrap();
+    assert_eq!(reparsed.patterns.len(), 2);
+    assert_eq!(reparsed.patterns[0].notes[0].velocity, 112);
+    assert_eq!(reparsed.patterns[1].name, "LeadPat");
+    assert_eq!(reparsed.unknown_events.len(), 6);
+}
+
+#[test]
 fn deletes_middle_channel_without_corrupting_remaining_unknown_events() {
     let mut p = Project::new();
     let ch0 = p.add_sampler_channel("Kick", Some("Kick.wav".into()));
@@ -256,7 +323,7 @@ fn builds_and_reads_new_projects_across_historical_versions() {
 
 #[test]
 fn supports_fl_2026_25_slot_creation_and_rejects_unsupported_writes() {
-    let mut p26 = Project::new_for_series(VersionSeries::Fl2026).unwrap();
+    let mut p26 = Project::new_for_version(openflp::FlVersion::parse("26.2.0").unwrap());
     let mut slot18 = openflp::mixer::MixerSlot::new(18);
     slot18.plugin = openflp::plugins::PluginState::from_raw(Some("Fruity Reeverb 2".into()), None);
     slot18.set_mix(0.6);

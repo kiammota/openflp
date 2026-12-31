@@ -43,7 +43,7 @@ fn main() -> openflp::Result<()> {
 
     let kick = project.add_sampler_channel(
         "Kick",
-        Some(r"%FLStudioFactoryData%\Data\Patches\Packs\Drums\Kicks\FPC Kick 01.wav".into()),
+        Some(r"%FLStudioFactoryData%\Data\Patches\Packs\Drums\Kicks\808 Kick.wav".into()),
     );
     project.channels[kick as usize].mixer_track = Some(1);
 

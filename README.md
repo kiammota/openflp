@@ -122,18 +122,17 @@ Some fields depend on the FL Studio version. Native plugin state may remain opaq
 
 ## Compatibility
 
-| FL Studio | Read & Lossless Round-Trip | Editing & Creation |
-| --- | --- | --- |
-| 10 | `10.9.0` real file verified (1/1 lossless); `10.0–10.8` pending | Synthetic fixtures |
-| 11–12 | Real files verified (`60/60` FL11, `27/27` FL12 lossless) | Synthetic fixtures |
-| 20–21 | Real files verified (`34/34` FL20, `35/35` FL21 lossless) | Synthetic fixtures |
-| 2024 | Real files verified (`31/31` lossless) | Synthetic fixtures |
-| 2025 | Real files verified (`916/916` lossless) | Synthetic fixtures |
-| 2026 / 2026.1 | Real files verified (`766/766` lossless through `26.1.7`) | Synthetic fixtures |
-| 2026.2 | Synthetic fixtures (`25` mixer slots); real-file check pending | Synthetic fixtures |
-| Later versions | Best-effort parsing with diagnostic | Explicit error on unsupported edits |
+| FL Studio | Parsing & Lossless Round-Trip | Editing & Creation | FL Studio Acceptance |
+| --- | --- | --- | --- |
+| 10 | `10.9.0` real file (1/1 lossless); `10.0–10.8` pending | Synthetic fixtures | Not installed locally |
+| 11–21 | Real files (`11`–`21` lossless verified) | Synthetic fixtures | Not installed locally |
+| 2024 | Real files verified (lossless) | Real template edited | `FL64` CLI render (`exit=0`) |
+| 2025 | Real files verified (`892/892` user corpus lossless) | Controlled edits verified | `FL64` CLI render (`exit=0`) |
+| 2026 / 2026.1 | Real files verified (`502/502` user corpus + demos lossless) | Controlled edits & creation verified | `FL64 26.1.7` CLI render (`exit=0`) |
+| 2026.2 | Synthetic fixtures (`25` mixer slots) | Synthetic fixtures | Local FL install is `26.1.7` |
+| Later versions | Best-effort parsing with diagnostic | Explicit error on unsupported edits | Unknown |
 
-The private validation corpus contains **1,870 FLP files** (`13,351.05 MiB`, `5,908,309` events). All **1,870 / 1,870** files parsed cleanly and round-tripped **byte-for-byte identically** (`0` mismatches). Generating new/edited `.flp` files is verified synthetically and via independent Python differential parsing; opening them interactively in FL Studio GUI for manual confirmation is documented in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+Across two read-only validation corpora (**1,870** factory/demo/user files totaling `13.35 GiB`, plus a focused **1,394-file** user project corpus totaling `12.85 GiB` across builds `25.1.6.4997`–`26.1.7.5654`), **100%** parsed cleanly, round-tripped **byte-for-byte identically**, and passed controlled multi-domain edits (`44/44` primary projects). Created projects and edited copies without third-party VST modal prompts also rendered cleanly through installed `FL64.exe` (`26.1.7.5654 /R /Ewav`, `exit = 0`); interactive GUI opening/resave checks remain documented in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 See the [compatibility matrix](docs/COMPATIBILITY.md) for precise version ranges, tested features and known gaps.
 
